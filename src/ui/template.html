@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-cyber-theme="dark" data-motion="on">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TOKEN 消耗查询</title>
+  <style>/*__INLINE_CSS__*/</style>
+</head>
+<body>
+  <canvas id="cyber-bg-canvas" aria-hidden="true"></canvas>
+  <div class="cyber-topline"></div>
+
+  <div class="shell">
+    <header class="hero">
+      <div class="hero-top">
+        <div class="title-cluster">
+          <div class="title-main">
+            <span class="ag-logo-emblem" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <linearGradient id="agCyberGrad" x1="2" y1="21" x2="22" y2="3" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#00f0ff"/>
+                    <stop offset="48%" stop-color="#60a5fa"/>
+                    <stop offset="100%" stop-color="#ff2e93"/>
+                  </linearGradient>
+                </defs>
+                <path fill="url(#agCyberGrad)" d="M19.94 20.59c1.09.82 2.73.27 1.23-1.23C16.67 15 17.62 3 12.03 3S7.39 15 2.89 19.36c-1.64 1.64.14 2.05 1.23 1.23c4.23-2.86 3.95-7.91 7.91-7.91s3.68 5.05 7.91 7.91"/>
+              </svg>
+            </span>
+            <span class="title-neon" data-text="TOKEN 消耗查询">TOKEN 消耗查询</span>
+          </div>
+          <div class="neon-signs" aria-hidden="true">
+            <span class="neon-sign pink">神经遥测</span>
+            <span class="neon-sign cyan">费用精算</span>
+            <span class="neon-sign gold">多维透视</span>
+          </div>
+          <span class="telemetry-pill" id="telemetry-pill">
+            <span class="pulse-dot"></span>
+            <span id="telemetry-text">同步中...</span>
+          </span>
+        </div>
+
+        <div class="controls-right">
+          <button class="action-btn emerald" id="currency-toggle" type="button">¥ CNY</button>
+          <div class="export-wrap">
+            <button class="action-btn" id="export-toggle" type="button">⬇ 导出报告 ▾</button>
+            <div class="export-menu" id="export-menu">
+              <button class="export-item" data-export="md" type="button">
+                <span class="export-item-title">Markdown 深度分析报告 <span class="export-ext">.MD</span></span>
+                <span class="export-item-desc">含核心指标、API 费用账单、模型/场景与多维透视表</span>
+              </button>
+              <button class="export-item" data-export="csv" type="button">
+                <span class="export-item-title">Excel 兼容多维明细表 <span class="export-ext">.CSV</span></span>
+                <span class="export-item-desc">导出当前多维透视表全部行（UTF-8 BOM 无乱码）</span>
+              </button>
+              <button class="export-item" data-export="json" type="button">
+                <span class="export-item-title">JSON 结构化归因快照 <span class="export-ext">.JSON</span></span>
+                <span class="export-item-desc">完整聚合指标与单价配置，便于脚本二次分析</span>
+              </button>
+            </div>
+          </div>
+          <button class="action-btn" id="motion-toggle" type="button">✦ 动效: 开</button>
+          <button class="action-btn" id="theme-toggle" type="button">◐ 极昼赛博</button>
+          <button class="action-btn" id="autorefresh-toggle" type="button" title="点击切换自动轮询间隔：关闭 / 30秒 / 60秒">⟳ 自动刷新: 关</button>
+          <button class="action-btn primary" id="refresh-btn" type="button">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+              <polyline points="21 3 21 9 15 9"/>
+            </svg>
+            刷新扫描 ▸
+          </button>
+        </div>
+      </div>
+
+      <div class="subtitle-row">
+        <span><span class="subtitle-prefix">//</span>基于本机桌面端 <code>conversations/*.db</code> 与 <code>conversation_summaries.db</code> 增量归因（不含 CLI 及其他设备）· 费用与加权为估算参考</span>
+        <span class="formula-badge">经验加权估算: 新入×1.0 · 缓读×0.1 · 缓写×1.25 · 输出×5.0（非官方计费口径）</span>
+      </div>
+
+      <div class="controls-bar">
+        <div class="controls-left">
+          <div class="seg-group" role="tablist" aria-label="主指标切换">
+            <button class="seg-btn active" data-metric="weighted" type="button">加权等效</button>
+            <button class="seg-btn" data-metric="total" type="button">总 Tokens</button>
+            <button class="seg-btn" data-metric="net" type="button">净新消耗</button>
+            <button class="seg-btn" data-metric="calls" type="button">调用次数</button>
+          </div>
+          <div class="seg-group" role="tablist" aria-label="时间范围切换">
+            <button class="seg-btn" data-range="today" type="button">今日</button>
+            <button class="seg-btn" data-range="7d" type="button">7天</button>
+            <button class="seg-btn" data-range="30d" type="button">30天</button>
+            <button class="seg-btn" data-range="90d" type="button">90天</button>
+            <button class="seg-btn active" data-range="all" type="button">全部</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="filter-bar" id="filter-bar"></div>
+    </header>
+
+    <main id="app-root" style="display:flex;flex-direction:column;gap:14px;"></main>
+  </div>
+
+  <div class="hud-tooltip" id="hud-tooltip"></div>
+  <div class="cyber-toast" id="cyber-toast"></div>
+
+  <script type="module">/*__INLINE_JS__*/</script>
+</body>
+</html>

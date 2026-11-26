@@ -1,0 +1,12 @@
+{
+  "name": "cyber-token-analytics",
+  "displayName": "TOKEN 消耗查询",
+  "version": "1.0.0",
+  "description": "面向 Antigravity 的高级赛博风格全中文 Token 消耗分析看板（MCP App 插件），支持本机 SQLite 增量归因、加权等效、缓存命中率、26 周贡献热力图、近 14 天趋势、按模型/配额池与场景联动下钻。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 Token 消耗分析看板，查看今日和近 7 天的消耗分布",
+    "分析我最近的缓存命中率以及各模型的 Token 占比",
+    "对比不同使用场景（工具执行、纯对话、子 Agent）的 Token 消耗"
+  ]
+}

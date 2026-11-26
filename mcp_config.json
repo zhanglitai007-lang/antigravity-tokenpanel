@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "analytics": {
+      "command": "node",
+      "args": [
+        "--no-warnings",
+        "${PLUGIN_ROOT}/dist/server.mjs"
+      ]
+    }
+  }
+}
