@@ -19,7 +19,7 @@ const APP_URI = 'ui://cyber-token-analytics/dashboard.html';
 
 const server = new McpServer({
   name: 'cyber-token-analytics',
-  version: '1.0.0'
+  version: '1.0.1'
 });
 
 server.registerResource(
@@ -59,6 +59,12 @@ server.registerTool(
       metric: z.enum(['weighted', 'total', 'net', 'calls']).optional().describe('默认主指标（weighted 加权等效 / total 总 Tokens / net 净新消耗 / calls 调用次数）'),
       forceRefresh: z.boolean().optional().describe('是否强制忽略缓存重新解析全部本地会话库')
     },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
     _meta: {
       ui: {
         resourceUri: APP_URI
@@ -94,6 +100,12 @@ server.registerTool(
     description: '仅限看板内部调用：实时扫描本机 Antigravity 会话数据库并返回最新归因数据。',
     inputSchema: {
       forceRefresh: z.boolean().optional()
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
     },
     _meta: {
       ui: {
@@ -157,6 +169,12 @@ server.registerTool(
         output: z.number().min(0)
       })).optional()
     },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
     _meta: {
       ui: {
         visibility: ['app']
@@ -180,6 +198,12 @@ server.registerTool(
     inputSchema: {
       conversationId: z.string().min(4).max(128)
     },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false
+    },
     _meta: {
       ui: {
         visibility: ['app']
@@ -202,8 +226,14 @@ server.registerTool(
     description: '仅限看板内部调用：将 Markdown / CSV / JSON 统计报告保存到本机插件数据目录。',
     inputSchema: {
       format: z.enum(['md', 'csv', 'json']),
-      content: z.string().min(1),
+      content: z.string().min(1).max(20_000_000),
       label: z.string().optional()
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false
     },
     _meta: {
       ui: {

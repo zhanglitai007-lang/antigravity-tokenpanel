@@ -6,6 +6,7 @@
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.4-34d399.svg)](https://nodejs.org/)
 [![Antigravity MCP App](https://img.shields.io/badge/Antigravity-MCP%20App-ff2e93.svg)](https://github.com/zhanglitai007-lang/antigravity-tokenpanel)
 [![Zero Dependency](https://img.shields.io/badge/Install-Zero%20Dependency-f59e0b.svg)](#30-秒零依赖快速安装推荐)
+[![M8ven Verified](https://m8ven.ai/badge/mcp/zhanglitai007-lang/antigravity-tokenpanel?variant=verified)](https://m8ven.ai/mcp/zhanglitai007-lang/antigravity-tokenpanel?s=readme)
 
 面向 **Antigravity** 的赛博朋克风格全中文原生 **MCP App** 插件。基于本机 SQLite 增量只读解析，直接呈现可交互的高质感遥测看板，无需修改客户端 `app.asar`，**克隆即用，无需 `npm install`**。
 
@@ -121,6 +122,8 @@ antigravity-tokenpanel/
 ├── scripts/
 │   ├── build.mjs                   # 使用 esbuild 打包零依赖 dist/dashboard.html 与 dist/server.mjs
 │   └── verify.mjs                  # MCP stdio 协议与真实工具端到端自检脚本
+├── test/
+│   └── server.test.mjs             # 基于 node:test 的标准 MCP 协议与安全边界单元测试
 └── dist/
     ├── dashboard.html              # 预构建产物：内联 JS/CSS 的单文件 MCP App UI
     └── server.mjs                  # 预构建产物：内联第三方依赖的零依赖 MCP Server 入口
@@ -152,6 +155,7 @@ git clone https://github.com/zhanglitai007-lang/antigravity-tokenpanel.git
 cd antigravity-tokenpanel
 npm.cmd install
 node scripts/build.mjs
+npm.cmd test
 node scripts/verify.mjs
 ```
 

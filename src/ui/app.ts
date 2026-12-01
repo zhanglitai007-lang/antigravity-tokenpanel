@@ -229,7 +229,7 @@ let lastComputedSnapshot: {
   pivotRows: PivotRow[];
 } | null = null;
 
-const app = new App({ name: 'cyber-token-analytics', version: '1.0.0' }, {});
+const app = new App({ name: 'cyber-token-analytics', version: '1.0.1' }, {});
 
 function fmtNum(n: number): string {
   if (!Number.isFinite(n)) return '0';
