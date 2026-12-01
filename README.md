@@ -6,7 +6,7 @@
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.4-34d399.svg)](https://nodejs.org/)
 [![Antigravity MCP App](https://img.shields.io/badge/Antigravity-MCP%20App-ff2e93.svg)](https://github.com/zhanglitai007-lang/antigravity-tokenpanel)
 [![Zero Dependency](https://img.shields.io/badge/Install-Zero%20Dependency-f59e0b.svg)](#30-秒零依赖快速安装推荐)
-[![M8ven Verified](https://m8ven.ai/badge/mcp/zhanglitai007-lang/antigravity-tokenpanel?variant=verified)](https://m8ven.ai/mcp/zhanglitai007-lang/antigravity-tokenpanel?s=readme)
+[![M8ven Score](https://m8ven.ai/badge/mcp/zhanglitai007-lang-antigravity-tokenpanel-ga8t6h?v=d3ee34ee49f3a6148a6d6a02a6fb8b3a)](https://m8ven.ai/mcp/zhanglitai007-lang-antigravity-tokenpanel-ga8t6h?s=readme)
 
 面向 **Antigravity** 的赛博朋克风格全中文原生 **MCP App** 插件。基于本机 SQLite 增量只读解析，直接呈现可交互的高质感遥测看板，无需修改客户端 `app.asar`，**克隆即用，无需 `npm install`**。
 
