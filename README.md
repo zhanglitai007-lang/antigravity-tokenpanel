@@ -12,6 +12,16 @@
 
 ---
 
+## 界面预览
+
+> 霓虹暗夜主题实机截图：支持 30s/60s 自动静默轮询、单会话逐轮波形轨迹、7×24 时段矩阵与 8 维透视分析。
+
+![HUD 遥测总览、周期环比与单会话逐轮轨迹](assets/preview-overview.jpg)
+
+![API 费用精算、26 周贡献热力图、7×24 时段分布与多维透视表](assets/preview-analytics.jpg)
+
+---
+
 ## 核心功能一览
 
 - **赛博 HUD 视觉与交互**：
@@ -108,7 +118,9 @@ antigravity-tokenpanel/
 ├── LICENSE                         # MIT 开源协议
 ├── README.md                       # 插件说明文档
 ├── assets/
-│   └── logo.svg                    # 插件渐变霓虹图标
+│   ├── logo.svg                    # 插件渐变霓虹图标
+│   ├── preview-overview.jpg        # 看板实机预览图（总览与逐轮轨迹）
+│   └── preview-analytics.jpg       # 看板实机预览图（费用与多维分析）
 ├── skills/
 │   └── token-analytics/
 │       └── SKILL.md                # 配套触发技能说明
