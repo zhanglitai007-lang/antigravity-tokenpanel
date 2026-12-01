@@ -5,6 +5,7 @@
 > Repository: `antigravity-tokenpanel` · Internal Plugin ID: `cyber-token-analytics`
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-00f0ff.svg)](LICENSE)
+[![CI](https://github.com/zhanglitai007-lang/antigravity-tokenpanel/actions/workflows/ci.yml/badge.svg)](https://github.com/zhanglitai007-lang/antigravity-tokenpanel/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.4-34d399.svg)](https://nodejs.org/)
 [![Antigravity MCP App](https://img.shields.io/badge/Antigravity-MCP%20App-ff2e93.svg)](https://github.com/zhanglitai007-lang/antigravity-tokenpanel)
 [![Zero Dependency](https://img.shields.io/badge/Install-Zero%20Dependency-f59e0b.svg)](#30-second-zero-dependency-install)
@@ -59,6 +60,14 @@ git clone https://github.com/zhanglitai007-lang/antigravity-tokenpanel.git ~/.ge
 ```powershell
 git clone https://github.com/zhanglitai007-lang/antigravity-tokenpanel.git "$env:USERPROFILE\.gemini\config\plugins\antigravity-tokenpanel"
 ```
+
+### Without Git (Download & Extract ZIP)
+
+1. Download `antigravity-tokenpanel-v1.1.0.zip` (or latest `.zip`) from [Latest Releases](https://github.com/zhanglitai007-lang/antigravity-tokenpanel/releases/latest).
+2. Extract the `antigravity-tokenpanel` folder into your Antigravity plugins directory:
+   - **Windows**: `%USERPROFILE%\.gemini\config\plugins\antigravity-tokenpanel`
+   - **macOS / Linux**: `~/.gemini/config/plugins/antigravity-tokenpanel`
+3. Refresh Customizations in Antigravity and enable **TOKEN 消耗查询** (or restart Antigravity).
 
 - **Enable**: Refresh Plugins/Customizations in Antigravity and toggle on **TOKEN 消耗查询** (or restart Antigravity).
 - **Open**: Click **TOKEN 消耗查询** in the left sidebar, the `+` menu in the right auxiliary pane, or ask the agent to open the Token Analytics dashboard.

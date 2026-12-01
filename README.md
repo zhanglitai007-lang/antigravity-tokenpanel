@@ -5,6 +5,7 @@
 > 仓库名称：`antigravity-tokenpanel` · 插件内部 ID：`cyber-token-analytics`
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-00f0ff.svg)](LICENSE)
+[![CI](https://github.com/zhanglitai007-lang/antigravity-tokenpanel/actions/workflows/ci.yml/badge.svg)](https://github.com/zhanglitai007-lang/antigravity-tokenpanel/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.4-34d399.svg)](https://nodejs.org/)
 [![Antigravity MCP App](https://img.shields.io/badge/Antigravity-MCP%20App-ff2e93.svg)](https://github.com/zhanglitai007-lang/antigravity-tokenpanel)
 [![Zero Dependency](https://img.shields.io/badge/Install-Zero%20Dependency-f59e0b.svg)](#30-秒零依赖快速安装推荐)
@@ -82,6 +83,14 @@ git clone https://github.com/zhanglitai007-lang/antigravity-tokenpanel.git "$env
 ```bash
 git clone https://github.com/zhanglitai007-lang/antigravity-tokenpanel.git ~/.gemini/config/plugins/antigravity-tokenpanel
 ```
+
+### 方式二：未安装 Git 的用户（下载 ZIP 解压即用）
+
+1. 前往 [Releases 最新版本](https://github.com/zhanglitai007-lang/antigravity-tokenpanel/releases/latest) 下载 `antigravity-tokenpanel-v1.1.0.zip`（或最新 `.zip` 压缩包）。
+2. 解压得到 `antigravity-tokenpanel` 文件夹，放到 Antigravity 插件目录：
+   - **Windows**：`%USERPROFILE%\.gemini\config\plugins\antigravity-tokenpanel`
+   - **macOS / Linux**：`~/.gemini/config/plugins/antigravity-tokenpanel`
+3. 刷新 Antigravity 插件页启用 **TOKEN 消耗查询**（或重启 Antigravity）即可。
 
 ### 启用、更新与卸载
 
