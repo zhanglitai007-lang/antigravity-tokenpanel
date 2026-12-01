@@ -27,12 +27,12 @@
                 <path fill="url(#agCyberGrad)" d="M19.94 20.59c1.09.82 2.73.27 1.23-1.23C16.67 15 17.62 3 12.03 3S7.39 15 2.89 19.36c-1.64 1.64.14 2.05 1.23 1.23c4.23-2.86 3.95-7.91 7.91-7.91s3.68 5.05 7.91 7.91"/>
               </svg>
             </span>
-            <span class="title-neon" data-text="TOKEN 消耗查询">TOKEN 消耗查询</span>
+            <span class="title-neon" id="app-title-neon" data-text="TOKEN 消耗查询">TOKEN 消耗查询</span>
           </div>
           <div class="neon-signs" aria-hidden="true">
-            <span class="neon-sign pink">神经遥测</span>
-            <span class="neon-sign cyan">费用精算</span>
-            <span class="neon-sign gold">多维透视</span>
+            <span class="neon-sign pink" id="neon-sign-1">神经遥测</span>
+            <span class="neon-sign cyan" id="neon-sign-2">费用精算</span>
+            <span class="neon-sign gold" id="neon-sign-3">多维透视</span>
           </div>
           <span class="telemetry-pill" id="telemetry-pill">
             <span class="pulse-dot"></span>
@@ -41,21 +41,23 @@
         </div>
 
         <div class="controls-right">
+          <button class="action-btn" id="lang-toggle" type="button" title="Switch language / 切换中英文">EN / 中文</button>
           <button class="action-btn emerald" id="currency-toggle" type="button">¥ CNY</button>
+          <button class="action-btn" id="poster-btn" type="button">📸 战报图</button>
           <div class="export-wrap">
             <button class="action-btn" id="export-toggle" type="button">⬇ 导出报告 ▾</button>
             <div class="export-menu" id="export-menu">
               <button class="export-item" data-export="md" type="button">
-                <span class="export-item-title">Markdown 深度分析报告 <span class="export-ext">.MD</span></span>
-                <span class="export-item-desc">含核心指标、API 费用账单、模型/场景与多维透视表</span>
+                <span class="export-item-title"><span id="exp-md-title">Markdown 深度分析报告</span> <span class="export-ext">.MD</span></span>
+                <span class="export-item-desc" id="exp-md-desc">含核心指标、API 费用账单、模型/场景与多维透视表</span>
               </button>
               <button class="export-item" data-export="csv" type="button">
-                <span class="export-item-title">Excel 兼容多维明细表 <span class="export-ext">.CSV</span></span>
-                <span class="export-item-desc">导出当前多维透视表全部行（UTF-8 BOM 无乱码）</span>
+                <span class="export-item-title"><span id="exp-csv-title">Excel 兼容多维明细表</span> <span class="export-ext">.CSV</span></span>
+                <span class="export-item-desc" id="exp-csv-desc">导出当前多维透视表全部行（UTF-8 BOM 无乱码）</span>
               </button>
               <button class="export-item" data-export="json" type="button">
-                <span class="export-item-title">JSON 结构化归因快照 <span class="export-ext">.JSON</span></span>
-                <span class="export-item-desc">完整聚合指标与单价配置，便于脚本二次分析</span>
+                <span class="export-item-title"><span id="exp-json-title">JSON 结构化归因快照</span> <span class="export-ext">.JSON</span></span>
+                <span class="export-item-desc" id="exp-json-desc">完整聚合指标与单价配置，便于脚本二次分析</span>
               </button>
             </div>
           </div>
@@ -67,14 +69,14 @@
               <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
               <polyline points="21 3 21 9 15 9"/>
             </svg>
-            刷新扫描 ▸
+            <span id="refresh-btn-text">刷新扫描 ▸</span>
           </button>
         </div>
       </div>
 
       <div class="subtitle-row">
-        <span><span class="subtitle-prefix">//</span>基于本机桌面端 <code>conversations/*.db</code> 与 <code>conversation_summaries.db</code> 增量归因（不含 CLI 及其他设备）· 费用与加权为估算参考</span>
-        <span class="formula-badge">经验加权估算: 新入×1.0 · 缓读×0.1 · 缓写×1.25 · 输出×5.0（非官方计费口径）</span>
+        <span><span class="subtitle-prefix">//</span><span id="subtitle-text">基于本机桌面端 <code>conversations/*.db</code> 与 <code>conversation_summaries.db</code> 增量归因（不含 CLI 及其他设备）· 费用与加权为估算参考</span></span>
+        <span class="formula-badge" id="formula-badge">经验加权估算: 新入×1.0 · 缓读×0.1 · 缓写×1.25 · 输出×5.0（非官方计费口径）</span>
       </div>
 
       <div class="controls-bar">
@@ -91,9 +93,23 @@
             <button class="seg-btn" data-range="30d" type="button">30天</button>
             <button class="seg-btn" data-range="90d" type="button">90天</button>
             <button class="seg-btn active" data-range="all" type="button">全部</button>
+            <button class="seg-btn" data-range="custom" type="button">自定义</button>
           </div>
         </div>
       </div>
+
+      <div class="custom-range-bar" id="custom-range-bar">
+        <label class="cyber-field"><span id="custom-from-lbl">起始日期</span>
+          <input class="cyber-input date-input" id="custom-start" type="date" />
+        </label>
+        <label class="cyber-field"><span id="custom-to-lbl">结束日期</span>
+          <input class="cyber-input date-input" id="custom-end" type="date" />
+        </label>
+        <button class="action-btn" id="custom-apply-btn" type="button">应用区间</button>
+        <button class="action-btn" id="custom-reset-btn" type="button">重置全部</button>
+      </div>
+
+      <div class="budget-alert-bar" id="budget-alert-bar"></div>
 
       <div class="filter-bar" id="filter-bar"></div>
     </header>
@@ -101,6 +117,7 @@
     <main id="app-root" style="display:flex;flex-direction:column;gap:14px;"></main>
   </div>
 
+  <div class="poster-modal-backdrop" id="poster-modal" role="dialog" aria-modal="true"></div>
   <div class="hud-tooltip" id="hud-tooltip"></div>
   <div class="cyber-toast" id="cyber-toast"></div>
 

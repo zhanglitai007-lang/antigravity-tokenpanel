@@ -3,12 +3,24 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables
 } from '@modelcontextprotocol/ext-apps';
+import {
+  type Lang,
+  type MetricKey,
+  type RangeKey,
+  type PivotDimKey,
+  t,
+  getScenarioMeta,
+  getMetricLabels,
+  getRangeLabels,
+  getPivotDimLabels,
+  getWeekdayLabels,
+  getMonthLabel
+} from './i18n';
+import { renderCyberPosterDataUrl } from './poster';
 
-type MetricKey = 'weighted' | 'total' | 'net' | 'calls';
-type RangeKey = 'today' | '7d' | '30d' | '90d' | 'all';
 type ChartView = 'heatmap' | 'trend';
 type ModelGroupView = 'model' | 'pool';
-type PivotDimKey = 'day' | 'model' | 'pool' | 'scenario' | 'project' | 'conversation' | 'day_model' | 'model_scenario';
+type DiagFilter = 'all' | 'cliff' | 'cost' | 'slow';
 type PivotSortKey = 'label' | 'calls' | 'uncached' | 'cacheRead' | 'output' | 'cacheRate' | 'metricVal' | 'costUsd' | 'savedUsd';
 
 interface ModelRate {
@@ -22,13 +34,15 @@ interface UiPrefs {
   autoRefreshSec: 0 | 30 | 60;
   alertWarnPct: number;
   alertCritPct: number;
+  lang: Lang;
+  dailyBudgetUsd: number;
 }
 
 interface PricingConfig {
   currency: 'CNY' | 'USD';
   usdToCny: number;
   monthlySubUsd: number;
-  uiPrefs?: UiPrefs;
+  uiPrefs?: Partial<UiPrefs>;
   rates: Record<string, ModelRate>;
 }
 
@@ -128,39 +142,23 @@ interface PivotRow {
   savedUsd: number;
 }
 
-const SCENARIO_META: Record<string, { label: string; desc: string; color: string; grad: string }> = {
-  tool: { label: '工具执行轮次', desc: '触发读/写/终端/检索工具的推理轮次', color: '#00f0ff', grad: 'linear-gradient(90deg, #00f0ff, #38bdf8)' },
-  chat: { label: '纯对话与回复', desc: '直接生成回答与分析总结的对话轮次', color: '#00f5a0', grad: 'linear-gradient(90deg, #00f5a0, #2dd4bf)' },
-  subagent: { label: '子 Agent 协同', desc: '嵌套子智能体与多智能体任务委派轨迹', color: '#ff2e93', grad: 'linear-gradient(90deg, #ff2e93, #f472b6)' },
-  planning: { label: '规划与调度', desc: '任务拆解、步骤规划与状态编排轮次', color: '#b16dff', grad: 'linear-gradient(90deg, #b16dff, #c084fc)' },
-  compression: { label: '记忆压缩与归档', desc: '后台上下文摘要、压缩与检查点轮次', color: '#ffd23f', grad: 'linear-gradient(90deg, #ffd23f, #fb923c)' }
-};
+interface TurnDiagnostic {
+  isCliff: boolean;
+  isCostSpike: boolean;
+  isSlow: boolean;
+  extraCostUsd: number;
+}
 
-const METRIC_LABELS: Record<MetricKey, { short: string; cardTitle: string }> = {
-  weighted: { short: '加权等效', cardTitle: '加权等效 Tokens' },
-  total: { short: '总 Tokens', cardTitle: '总消耗 Tokens' },
-  net: { short: '净新消耗', cardTitle: '净新消耗 Tokens' },
-  calls: { short: '调用次数', cardTitle: '总调用次数' }
-};
-
-const RANGE_LABELS: Record<RangeKey, string> = {
-  today: '今日',
-  '7d': '近 7 天',
-  '30d': '近 30 天',
-  '90d': '近 90 天',
-  all: '全部时间'
-};
-
-const PIVOT_DIM_LABELS: Record<PivotDimKey, string> = {
-  day: '按日期',
-  model: '按模型',
-  pool: '按配额池',
-  scenario: '按场景',
-  project: '按项目',
-  conversation: '按会话',
-  day_model: '日期 × 模型',
-  model_scenario: '模型 × 场景'
-};
+interface PeriodSummary {
+  metricVal: number;
+  totalTokens: number;
+  calls: number;
+  uncached: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cacheRate: number;
+  costUsd: number;
+}
 
 const DEFAULT_RATE: ModelRate = { input: 2.0, cacheRead: 0.2, cacheWrite: 2.5, output: 12.0 };
 
@@ -170,11 +168,14 @@ const state = {
     currency: 'CNY' as 'CNY' | 'USD',
     usdToCny: 7.25,
     monthlySubUsd: 20,
-    uiPrefs: { autoRefreshSec: 0, alertWarnPct: 20, alertCritPct: 10 },
+    uiPrefs: { autoRefreshSec: 0, alertWarnPct: 20, alertCritPct: 10, lang: 'zh', dailyBudgetUsd: 0 },
     rates: {} as Record<string, ModelRate>
   } as PricingConfig,
+  lang: 'zh' as Lang,
   metric: 'weighted' as MetricKey,
   range: 'all' as RangeKey,
+  customStart: '',
+  customEnd: '',
   chartView: 'heatmap' as ChartView,
   hourlyView: 'matrix' as 'matrix' | 'bars',
   modelView: 'model' as ModelGroupView,
@@ -192,29 +193,22 @@ const state = {
   selectedSessionId: null as string | null,
   sessionTurns: null as SessionTurnsPayload | null,
   sessionTurnsLoading: false,
+  diagFilter: 'all' as DiagFilter,
+  focusTurnNum: null as number | null,
   pivotDim: 'day_model' as PivotDimKey,
   pivotSortKey: 'costUsd' as PivotSortKey,
   pivotSortDir: 'desc' as 'asc' | 'desc',
   pivotSearch: '',
   pivotLimit: 15 as number,
   lastExportContent: '',
-  lastExportFileName: ''
+  lastExportFileName: '',
+  lastPosterDataUrl: '',
+  budgetDismissed: false
 };
 
-interface PeriodSummary {
-  metricVal: number;
-  totalTokens: number;
-  calls: number;
-  uncached: number;
-  cacheRead: number;
-  cacheWrite: number;
-  cacheRate: number;
-  costUsd: number;
-}
-
-// Snapshot of latest computed view for export
 let lastComputedSnapshot: {
   kpiMetric: number;
+  kpiTotalRaw: number;
   kpiCalls: number;
   kpiUncached: number;
   kpiCacheRead: number;
@@ -222,14 +216,18 @@ let lastComputedSnapshot: {
   kpiOutput: number;
   kpiThinking: number;
   cacheRate: number;
+  activeDayCount: number;
+  streakDays: number;
+  peakHour: number;
+  hourTotalsMetric: number[];
   costBreakdown: { inputUsd: number; cacheReadUsd: number; cacheWriteUsd: number; outputUsd: number; totalUsd: number; savedUsd: number };
   comparisons?: { today: PeriodSummary; yesterday: PeriodSummary; last7d: PeriodSummary; prev7d: PeriodSummary };
   models: Array<{ name: string; pool: string; calls: number; metricVal: number; costUsd: number; savedUsd: number; cacheRate: number }>;
-  scenarios: Array<{ key: string; label: string; calls: number; metricVal: number; costUsd: number }>;
+  scenarios: Array<{ key: string; label: string; color: string; calls: number; metricVal: number; costUsd: number }>;
   pivotRows: PivotRow[];
 } | null = null;
 
-const app = new App({ name: 'cyber-token-analytics', version: '1.0.1' }, {});
+const app = new App({ name: 'cyber-token-analytics', version: '1.1.0' }, {});
 
 function fmtNum(n: number): string {
   if (!Number.isFinite(n)) return '0';
@@ -241,7 +239,7 @@ function fmtNum(n: number): string {
 }
 
 function fmtExact(n: number): string {
-  return Math.round(n).toLocaleString('zh-CN');
+  return Math.round(n).toLocaleString(state.lang === 'en' ? 'en-US' : 'zh-CN');
 }
 
 function fmtMoney(usd: number, compact = false): string {
@@ -306,10 +304,28 @@ function calcBucketMetric(b: number[], metric: MetricKey, weights: AnalyticsPayl
 }
 
 function isDayInRange(dayStr: string, todayStr: string, range: RangeKey): boolean {
+  if (range === 'custom') {
+    if (state.customStart && dayStr < state.customStart) return false;
+    if (state.customEnd && dayStr > state.customEnd) return false;
+    return true;
+  }
   const days = getRangeDays(range);
   if (days === 0) return true;
   const diff = Math.floor((parseDateLocal(todayStr).getTime() - parseDateLocal(dayStr).getTime()) / 86400000);
   return diff >= 0 && diff < days;
+}
+
+function getActiveRangeText(): string {
+  const labels = getRangeLabels(state.lang);
+  if (state.selectedDay) {
+    return state.lang === 'en' ? `Day ${state.selectedDay}` : `单日 ${state.selectedDay}`;
+  }
+  if (state.range === 'custom') {
+    const s = state.customStart || '...';
+    const e = state.customEnd || '...';
+    return `${s} ~ ${e}`;
+  }
+  return labels[state.range];
 }
 
 function computeStreak(activeDaySet: Set<string>, todayStr: string): number {
@@ -438,6 +454,8 @@ function buildEqBars(colorClass: string, heights: number[]): string {
 function showToast(title: string, detail: string, allowCopy = false) {
   const el = document.getElementById('cyber-toast');
   if (!el) return;
+  const copyTxt = state.lang === 'en' ? 'Copy Content' : '复制报告内容';
+  const dlTxt = state.lang === 'en' ? 'Save via Browser' : '浏览器另存';
   el.innerHTML = `
     <div class="toast-head">
       <span>⚡ ${escapeHtml(title)}</span>
@@ -446,18 +464,19 @@ function showToast(title: string, detail: string, allowCopy = false) {
     <div class="toast-path">${escapeHtml(detail)}</div>
     ${allowCopy ? `
       <div class="toast-actions">
-        <button class="action-btn emerald" id="toast-copy-btn" type="button">复制报告内容</button>
-        <button class="action-btn" id="toast-dl-btn" type="button">浏览器另存</button>
+        <button class="action-btn emerald" id="toast-copy-btn" type="button">${copyTxt}</button>
+        <button class="action-btn" id="toast-dl-btn" type="button">${dlTxt}</button>
       </div>
     ` : ''}
   `;
   el.classList.add('visible');
   document.getElementById('toast-close-btn')?.addEventListener('click', () => el.classList.remove('visible'));
   document.getElementById('toast-copy-btn')?.addEventListener('click', async () => {
+    const doneTxt = state.lang === 'en' ? '✓ Copied' : '✓ 已复制到剪贴板';
     try {
       await navigator.clipboard.writeText(state.lastExportContent);
       const b = document.getElementById('toast-copy-btn');
-      if (b) b.textContent = '✓ 已复制到剪贴板';
+      if (b) b.textContent = doneTxt;
     } catch {
       const ta = document.createElement('textarea');
       ta.value = state.lastExportContent;
@@ -466,7 +485,7 @@ function showToast(title: string, detail: string, allowCopy = false) {
       document.execCommand('copy');
       ta.remove();
       const b = document.getElementById('toast-copy-btn');
-      if (b) b.textContent = '✓ 已复制';
+      if (b) b.textContent = doneTxt;
     }
   });
   document.getElementById('toast-dl-btn')?.addEventListener('click', () => {
@@ -491,57 +510,74 @@ function triggerBlobDownload(content: string, filename: string) {
   }
 }
 
+function triggerDataUrlDownload(dataUrl: string, filename: string) {
+  try {
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } catch {
+    // ignore
+  }
+}
+
 /* ===== Export Generators ===== */
 function buildFilterSummary(): string {
-  const parts = [`时间窗: ${state.selectedDay ? `单日 ${state.selectedDay}` : RANGE_LABELS[state.range]}`, `主指标: ${METRIC_LABELS[state.metric].short}`];
-  if (state.selectedModel) parts.push(`模型: ${state.selectedModel}`);
-  if (state.selectedPool) parts.push(`配额池: ${state.selectedPool}`);
-  if (state.selectedScenario) parts.push(`场景: ${SCENARIO_META[state.selectedScenario]?.label || state.selectedScenario}`);
+  const mLabels = getMetricLabels(state.lang);
+  const sMeta = getScenarioMeta(state.lang);
+  const parts = [
+    `${state.lang === 'en' ? 'Window' : '时间窗'}: ${getActiveRangeText()}`,
+    `${state.lang === 'en' ? 'Metric' : '主指标'}: ${mLabels[state.metric].short}`
+  ];
+  if (state.selectedModel) parts.push(`${state.lang === 'en' ? 'Model' : '模型'}: ${state.selectedModel}`);
+  if (state.selectedPool) parts.push(`${state.lang === 'en' ? 'Pool' : '配额池'}: ${state.selectedPool}`);
+  if (state.selectedScenario) parts.push(`${state.lang === 'en' ? 'Scenario' : '场景'}: ${sMeta[state.selectedScenario]?.label || state.selectedScenario}`);
   return parts.join(' | ');
 }
 
 function generateMarkdownReport(): string {
   const snap = lastComputedSnapshot;
   const data = state.data;
-  if (!snap || !data) return '# 暂无数据';
+  if (!snap || !data) return state.lang === 'en' ? '# No data' : '# 暂无数据';
   const c = snap.costBreakdown;
   const totalInput = snap.kpiUncached + snap.kpiCacheRead + snap.kpiCacheWrite;
+  const mLabels = getMetricLabels(state.lang);
+  const pLabels = getPivotDimLabels(state.lang);
+  const isEn = state.lang === 'en';
   const lines = [
-    `# Antigravity TOKEN 消耗查询报告`,
+    `# ${isEn ? 'Antigravity TokenPanel Usage Report' : 'Antigravity TOKEN 消耗查询报告'}`,
     ``,
-    `- **生成时间**：${new Date().toLocaleString('zh-CN')}`,
-    `- **筛选范围**：${buildFilterSummary()}`,
-    `- **数据来源**：本机 ${data.meta.parsedDbCount}/${data.meta.totalDbCount} 个会话库 · 共 ${fmtExact(snap.kpiCalls)} 次调用`,
-    `- **币种与汇率**：${state.pricing.currency}（1 USD = ${state.pricing.usdToCny} CNY，月订阅参考 $${state.pricing.monthlySubUsd}）`,
+    `- **${isEn ? 'Generated At' : '生成时间'}**：${new Date().toLocaleString(isEn ? 'en-US' : 'zh-CN')}`,
+    `- **${isEn ? 'Scope' : '筛选范围'}**：${buildFilterSummary()}`,
+    `- **${isEn ? 'Source' : '数据来源'}**：${data.meta.parsedDbCount}/${data.meta.totalDbCount} DBs · ${fmtExact(snap.kpiCalls)} calls`,
+    `- **${isEn ? 'Currency' : '币种与汇率'}**：${state.pricing.currency}（1 USD = ${state.pricing.usdToCny} CNY, Sub $${state.pricing.monthlySubUsd}/mo）`,
     ``,
-    `## 1. 核心指标概览`,
+    `## 1. ${isEn ? 'Core KPIs' : '核心指标概览'}`,
     ``,
-    `| 指标 | 数值 | 说明 |`,
+    `| ${isEn ? 'Metric' : '指标'} | ${isEn ? 'Value' : '数值'} | ${isEn ? 'Details' : '说明'} |`,
     `| :--- | ---: | :--- |`,
-    `| ${METRIC_LABELS[state.metric].cardTitle} | **${fmtNum(snap.kpiMetric)}** (${fmtExact(snap.kpiMetric)}) | 新入 ${fmtNum(snap.kpiUncached)} · 缓读 ${fmtNum(snap.kpiCacheRead)} · 缓写 ${fmtNum(snap.kpiCacheWrite)} · 输出 ${fmtNum(snap.kpiOutput)} |`,
-    `| 平均缓存命中率 | **${snap.cacheRate.toFixed(1)}%** | 总输入 ${fmtNum(totalInput)} · 思考 ${fmtNum(snap.kpiThinking)} |`,
-    `| API 参考总费用 | **${fmtMoney(c.totalUsd)}** | 新入 ${fmtMoney(c.inputUsd)} · 缓读 ${fmtMoney(c.cacheReadUsd)} · 缓写 ${fmtMoney(c.cacheWriteUsd)} · 输出 ${fmtMoney(c.outputUsd)} |`,
-    `| 缓存已节省金额 | **${fmtMoney(c.savedUsd)}** | 相对全额按新入价计费节省 |`,
-    ...(snap.comparisons ? [
-      `| 今日 vs 昨日 (${METRIC_LABELS[state.metric].short}) | **${fmtNum(snap.comparisons.today.metricVal)}** vs ${fmtNum(snap.comparisons.yesterday.metricVal)} | 调用 ${fmtExact(snap.comparisons.today.calls)} vs ${fmtExact(snap.comparisons.yesterday.calls)} 次 · 参考费用 ${fmtMoney(snap.comparisons.today.costUsd)} vs ${fmtMoney(snap.comparisons.yesterday.costUsd)} |`,
-      `| 近 7 天 vs 前 7 天 (${METRIC_LABELS[state.metric].short}) | **${fmtNum(snap.comparisons.last7d.metricVal)}** vs ${fmtNum(snap.comparisons.prev7d.metricVal)} | 调用 ${fmtExact(snap.comparisons.last7d.calls)} vs ${fmtExact(snap.comparisons.prev7d.calls)} 次 · 参考费用 ${fmtMoney(snap.comparisons.last7d.costUsd)} vs ${fmtMoney(snap.comparisons.prev7d.costUsd)} |`
-    ] : []),
+    `| ${mLabels[state.metric].cardTitle} | **${fmtNum(snap.kpiMetric)}** (${fmtExact(snap.kpiMetric)}) | In ${fmtNum(snap.kpiUncached)} · CacheRead ${fmtNum(snap.kpiCacheRead)} · CacheWrite ${fmtNum(snap.kpiCacheWrite)} · Out ${fmtNum(snap.kpiOutput)} |`,
+    `| ${t(state.lang, 'kpiCacheTitle')} | **${snap.cacheRate.toFixed(1)}%** | Total In ${fmtNum(totalInput)} · Think ${fmtNum(snap.kpiThinking)} |`,
+    `| ${t(state.lang, 'kpiCostTitle')} | **${fmtMoney(c.totalUsd)}** | In ${fmtMoney(c.inputUsd)} · CacheRead ${fmtMoney(c.cacheReadUsd)} · CacheWrite ${fmtMoney(c.cacheWriteUsd)} · Out ${fmtMoney(c.outputUsd)} |`,
+    `| ${isEn ? 'Cache Savings' : '缓存已节省金额'} | **${fmtMoney(c.savedUsd)}** | ${isEn ? 'Saved vs uncached pricing' : '相对全额按新入价计费节省'} |`,
     ``,
-    `## 2. 按模型消耗与费用明细`,
+    `## 2. ${t(state.lang, 'modelTitle')}`,
     ``,
-    `| 模型 | 配额池 | 调用次数 | 缓存命中率 | ${METRIC_LABELS[state.metric].short} | API 费用 | 缓存节省 |`,
+    `| ${isEn ? 'Model' : '模型'} | ${isEn ? 'Pool' : '配额池'} | ${t(state.lang, 'callsCount')} | ${t(state.lang, 'cacheHitLabel')} | ${mLabels[state.metric].short} | ${t(state.lang, 'estCostLabel')} | ${isEn ? 'Saved' : '缓存节省'} |`,
     `| :--- | :--- | ---: | ---: | ---: | ---: | ---: |`,
     ...snap.models.map(m => `| ${m.name} | ${m.pool} | ${fmtExact(m.calls)} | ${m.cacheRate.toFixed(1)}% | ${fmtNum(m.metricVal)} | ${fmtMoney(m.costUsd)} | ${fmtMoney(m.savedUsd)} |`),
     ``,
-    `## 3. 按场景消耗分布`,
+    `## 3. ${t(state.lang, 'scenarioTitle')}`,
     ``,
-    `| 场景 | 调用次数 | ${METRIC_LABELS[state.metric].short} | API 费用 |`,
+    `| ${isEn ? 'Scenario' : '场景'} | ${t(state.lang, 'callsCount')} | ${mLabels[state.metric].short} | ${t(state.lang, 'estCostLabel')} |`,
     `| :--- | ---: | ---: | ---: |`,
     ...snap.scenarios.map(s => `| ${s.label} | ${fmtExact(s.calls)} | ${fmtNum(s.metricVal)} | ${fmtMoney(s.costUsd)} |`),
     ``,
-    `## 4. 多维数据透视表（当前维度：${PIVOT_DIM_LABELS[state.pivotDim]}）`,
+    `## 4. ${t(state.lang, 'pivotTitle')}（${pLabels[state.pivotDim]}）`,
     ``,
-    `| 维度 | 调用次数 | 新入 Tokens | 缓读 Tokens | 输出 Tokens | 缓存命中 | ${METRIC_LABELS[state.metric].short} | API 费用 | 缓存节省 |`,
+    `| ${pLabels[state.pivotDim]} | ${t(state.lang, 'callsCount')} | ${t(state.lang, 'colIn')} | ${t(state.lang, 'colCache')} | ${t(state.lang, 'colOutThink')} | ${t(state.lang, 'colHit')} | ${mLabels[state.metric].short} | ${t(state.lang, 'estCostLabel')} | ${isEn ? 'Saved' : '缓存节省'} |`,
     `| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |`,
     ...snap.pivotRows.slice(0, 50).map(r => `| ${r.label.replace(/\|/g, '/')} | ${fmtExact(r.calls)} | ${fmtNum(r.uncached)} | ${fmtNum(r.cacheRead)} | ${fmtNum(r.output)} | ${r.cacheRate.toFixed(1)}% | ${fmtNum(r.metricVal)} | ${fmtMoney(r.costUsd)} | ${fmtMoney(r.savedUsd)} |`)
   ];
@@ -558,19 +594,21 @@ function generateCsvReport(): string {
   if (!snap) return '';
   const curLabel = state.pricing.currency;
   const mul = curLabel === 'CNY' ? state.pricing.usdToCny : 1;
+  const mLabels = getMetricLabels(state.lang);
+  const pLabels = getPivotDimLabels(state.lang);
   const header = [
-    `维度(${PIVOT_DIM_LABELS[state.pivotDim]})`,
-    '调用次数',
-    '新入Tokens',
-    '缓读Tokens',
-    '缓写Tokens',
-    '输出Tokens',
-    '思考Tokens',
-    '总Tokens',
-    '缓存命中率(%)',
-    METRIC_LABELS[state.metric].short,
-    `API费用(${curLabel})`,
-    `缓存节省(${curLabel})`
+    `${state.lang === 'en' ? 'Dimension' : '维度'}(${pLabels[state.pivotDim]})`,
+    t(state.lang, 'callsCount'),
+    'UncachedInput',
+    'CacheRead',
+    'CacheWrite',
+    'Output',
+    'Thinking',
+    'TotalTokens',
+    'CacheHit(%)',
+    mLabels[state.metric].short,
+    `API(${curLabel})`,
+    `Saved(${curLabel})`
   ];
   const rows = snap.pivotRows.map(r => [
     r.label,
@@ -594,6 +632,8 @@ function generateJsonReport(): string {
     exportedAt: new Date().toISOString(),
     filter: {
       range: state.range,
+      customStart: state.customStart,
+      customEnd: state.customEnd,
       metric: state.metric,
       selectedDay: state.selectedDay,
       selectedModel: state.selectedModel,
@@ -624,8 +664,8 @@ async function handleExport(format: 'md' | 'csv' | 'json') {
     if (sc?.filePath) {
       state.lastExportFileName = sc.fileName || state.lastExportFileName;
       showToast(
-        `报告已导出（${((sc.bytes || 0) / 1024).toFixed(1)} KB）`,
-        `保存路径：${sc.filePath}`,
+        t(state.lang, 'toastExportTitle', { kb: ((sc.bytes || 0) / 1024).toFixed(1) }),
+        t(state.lang, 'toastExportPath', { path: sc.filePath }),
         true
       );
       return;
@@ -634,7 +674,108 @@ async function handleExport(format: 'md' | 'csv' | 'json') {
     console.error('Server export failed, falling back to browser download:', err);
   }
   triggerBlobDownload(content, state.lastExportFileName);
-  showToast('已生成报告', '可点击下方按钮复制全文或另存到本地', true);
+  showToast(t(state.lang, 'toastExportBrowser'), t(state.lang, 'toastExportBrowserDesc'), true);
+}
+
+/* ===== Poster Modal ===== */
+function openPosterModal() {
+  if (!lastComputedSnapshot) return;
+  const snap = lastComputedSnapshot;
+  const mLabels = getMetricLabels(state.lang);
+  const totalModelMetric = snap.models.reduce((s, m) => s + m.metricVal, 0) || 1;
+  const totalScenMetric = snap.scenarios.reduce((s, x) => s + x.metricVal, 0) || 1;
+  const pk = String(snap.peakHour).padStart(2, '0');
+
+  const dataUrl = renderCyberPosterDataUrl({
+    lang: state.lang,
+    rangeLabel: getActiveRangeText(),
+    metricLabel: mLabels[state.metric].cardTitle,
+    metricValueText: fmtNum(snap.kpiMetric),
+    totalTokensText: fmtNum(snap.kpiTotalRaw),
+    cacheRatePct: snap.cacheRate,
+    savedMoneyText: fmtMoney(snap.costBreakdown.savedUsd, true),
+    costMoneyText: fmtMoney(snap.costBreakdown.totalUsd, true),
+    callsCountText: state.lang === 'en' ? fmtExact(snap.kpiCalls) : `${fmtExact(snap.kpiCalls)} 次`,
+    activeDaysText: state.lang === 'en' ? `${snap.activeDayCount} active days` : `${snap.activeDayCount} 活跃天`,
+    streakText: state.lang === 'en' ? `${snap.streakDays}d streak` : `连活 ${snap.streakDays} 天`,
+    peakHourText: `${pk}:00-${pk}:59`,
+    hourTotals: snap.hourTotalsMetric,
+    topModels: snap.models.slice(0, 3).map(m => ({
+      name: m.name,
+      pool: m.pool,
+      valueText: fmtNum(m.metricVal),
+      sharePct: (m.metricVal / totalModelMetric) * 100
+    })),
+    topScenarios: snap.scenarios.slice(0, 3).map(s => ({
+      label: s.label,
+      sharePct: (s.metricVal / totalScenMetric) * 100,
+      color: s.color
+    }))
+  });
+  state.lastPosterDataUrl = dataUrl;
+
+  const modal = document.getElementById('poster-modal');
+  if (!modal) return;
+  modal.innerHTML = `
+    <div class="poster-modal">
+      <div class="poster-modal-head">
+        <div>
+          <div class="poster-modal-title">${escapeHtml(t(state.lang, 'posterModalTitle'))}</div>
+          <div class="poster-modal-desc">${escapeHtml(t(state.lang, 'posterModalDesc'))}</div>
+        </div>
+        <button class="toast-close" id="poster-close-x" type="button">×</button>
+      </div>
+      <img class="poster-preview-img" src="${dataUrl}" alt="Cyber Token Report Poster" />
+      <div class="poster-modal-actions">
+        <button class="action-btn emerald" id="poster-save-local" type="button">${escapeHtml(t(state.lang, 'posterSaveLocal'))}</button>
+        <button class="action-btn" id="poster-dl-btn" type="button">${escapeHtml(t(state.lang, 'posterDownload'))}</button>
+        <button class="action-btn" id="poster-copy-btn" type="button">${escapeHtml(t(state.lang, 'posterCopy'))}</button>
+        <button class="action-btn" id="poster-close-btn" type="button">${escapeHtml(t(state.lang, 'posterClose'))}</button>
+      </div>
+    </div>
+  `;
+  modal.classList.add('open');
+
+  const closeModal = () => modal.classList.remove('open');
+  modal.onclick = (e) => { if (e.target === modal) closeModal(); };
+  document.getElementById('poster-close-x')?.addEventListener('click', closeModal);
+  document.getElementById('poster-close-btn')?.addEventListener('click', closeModal);
+  document.getElementById('poster-dl-btn')?.addEventListener('click', () => {
+    triggerDataUrlDownload(state.lastPosterDataUrl, `cyber-token-poster-${new Date().toISOString().slice(0, 10)}.png`);
+  });
+  document.getElementById('poster-save-local')?.addEventListener('click', async () => {
+    try {
+      const res = await app.callServerTool({
+        name: 'export_token_report',
+        arguments: {
+          format: 'png',
+          content: state.lastPosterDataUrl,
+          label: 'cyber-token-poster'
+        }
+      });
+      const sc = (res as { structuredContent?: { filePath?: string; bytes?: number } })?.structuredContent;
+      if (sc?.filePath) {
+        showToast(
+          t(state.lang, 'toastPngSaved', { kb: ((sc.bytes || 0) / 1024).toFixed(1) }),
+          t(state.lang, 'toastExportPath', { path: sc.filePath }),
+          false
+        );
+      }
+    } catch (err) {
+      console.error('Save poster failed:', err);
+    }
+  });
+  document.getElementById('poster-copy-btn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('poster-copy-btn');
+    try {
+      const resp = await fetch(state.lastPosterDataUrl);
+      const blob = await resp.blob();
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      if (btn) btn.textContent = t(state.lang, 'posterCopied');
+    } catch {
+      showToast(t(state.lang, 'posterBtn'), t(state.lang, 'posterCopyFail'), false);
+    }
+  });
 }
 
 function getUiPrefs(): UiPrefs {
@@ -642,7 +783,9 @@ function getUiPrefs(): UiPrefs {
   const sec = p?.autoRefreshSec === 30 || p?.autoRefreshSec === 60 ? p.autoRefreshSec : 0;
   const warn = Number.isFinite(Number(p?.alertWarnPct)) ? Math.min(99, Math.max(1, Number(p!.alertWarnPct))) : 20;
   const crit = Number.isFinite(Number(p?.alertCritPct)) ? Math.min(warn, Math.max(1, Number(p!.alertCritPct))) : Math.min(warn, 10);
-  return { autoRefreshSec: sec, alertWarnPct: warn, alertCritPct: crit };
+  const lang: Lang = p?.lang === 'en' ? 'en' : 'zh';
+  const budget = Number.isFinite(Number(p?.dailyBudgetUsd)) ? Math.max(0, Number(p!.dailyBudgetUsd)) : 0;
+  return { autoRefreshSec: sec, alertWarnPct: warn, alertCritPct: crit, lang, dailyBudgetUsd: budget };
 }
 
 function makeEmptyPeriod(): PeriodSummary {
@@ -707,16 +850,16 @@ function computePeriodComparison(data: AnalyticsPayload) {
 function formatDelta(cur: number, prev: number, kind: 'cost' | 'pt'): { text: string; cls: string } {
   if (kind === 'pt') {
     const diff = cur - prev;
-    if (Math.abs(diff) < 0.05) return { text: '持平', cls: 'flat' };
+    if (Math.abs(diff) < 0.05) return { text: t(state.lang, 'flat'), cls: 'flat' };
     return {
       text: `${diff > 0 ? '▲ +' : '▼ '}${diff.toFixed(1)} pt`,
       cls: diff > 0 ? 'good-up' : 'bad-down'
     };
   }
-  if (prev <= 0 && cur <= 0) return { text: '持平', cls: 'flat' };
-  if (prev <= 0 && cur > 0) return { text: '▲ 新增', cls: 'up' };
+  if (prev <= 0 && cur <= 0) return { text: t(state.lang, 'flat'), cls: 'flat' };
+  if (prev <= 0 && cur > 0) return { text: t(state.lang, 'newAdd'), cls: 'up' };
   const pct = ((cur - prev) / prev) * 100;
-  if (Math.abs(pct) < 0.05) return { text: '持平', cls: 'flat' };
+  if (Math.abs(pct) < 0.05) return { text: t(state.lang, 'flat'), cls: 'flat' };
   return {
     text: `${pct > 0 ? '▲ +' : '▼ '}${pct.toFixed(1)}%`,
     cls: pct > 0 ? 'up' : 'down'
@@ -733,6 +876,7 @@ function buildComparePodHtml(opts: {
   prev: PeriodSummary;
 }): string {
   const { title, tag, tagCls = '', curLabel, prevLabel, cur, prev } = opts;
+  const mLabels = getMetricLabels(state.lang);
   const mDelta = formatDelta(cur.metricVal, prev.metricVal, 'cost');
   const cDelta = formatDelta(cur.calls, prev.calls, 'cost');
   const hitDelta = formatDelta(cur.cacheRate, prev.cacheRate, 'pt');
@@ -751,7 +895,7 @@ function buildComparePodHtml(opts: {
       <div class="compare-metric-list">
         <div class="compare-item">
           <div class="compare-item-top">
-            <span>${METRIC_LABELS[state.metric].short}</span>
+            <span>${mLabels[state.metric].short}</span>
             <span class="delta-pill ${mDelta.cls}">${mDelta.text}</span>
           </div>
           <div class="compare-item-vals">
@@ -761,17 +905,17 @@ function buildComparePodHtml(opts: {
         </div>
         <div class="compare-item">
           <div class="compare-item-top">
-            <span>调用次数</span>
+            <span>${t(state.lang, 'callsCount')}</span>
             <span class="delta-pill ${cDelta.cls}">${cDelta.text}</span>
           </div>
           <div class="compare-item-vals">
-            <span class="compare-val-cur">${fmtExact(cur.calls)} 次</span>
+            <span class="compare-val-cur">${fmtExact(cur.calls)}${t(state.lang, 'callsUnit')}</span>
             <span class="compare-val-prev">vs ${fmtExact(prev.calls)}</span>
           </div>
         </div>
         <div class="compare-item">
           <div class="compare-item-top">
-            <span>缓存命中率</span>
+            <span>${t(state.lang, 'cacheHitLabel')}</span>
             <span class="delta-pill ${hitDelta.cls}">${hitDelta.text}</span>
           </div>
           <div class="compare-item-vals">
@@ -781,7 +925,7 @@ function buildComparePodHtml(opts: {
         </div>
         <div class="compare-item">
           <div class="compare-item-top">
-            <span>参考费用</span>
+            <span>${t(state.lang, 'estCostLabel')}</span>
             <span class="delta-pill ${costDelta.cls}">${costDelta.text}</span>
           </div>
           <div class="compare-item-vals">
@@ -806,8 +950,64 @@ function buildComparePodHtml(opts: {
   `;
 }
 
+function diagnoseTurns(turns: TurnDetail[]): {
+  byTurn: TurnDiagnostic[];
+  cliffCount: number;
+  costCount: number;
+  slowCount: number;
+  totalWasteUsd: number;
+  highlights: Array<{ kind: 'cliff' | 'cost' | 'slow'; turn: TurnDetail; diag: TurnDiagnostic }>;
+} {
+  const avgCost = turns.reduce((s, x) => s + x.costUsd, 0) / Math.max(turns.length, 1);
+  const avgDur = turns.reduce((s, x) => s + x.durationMs, 0) / Math.max(turns.length, 1);
+  let cliffCount = 0;
+  let costCount = 0;
+  let slowCount = 0;
+  let totalWasteUsd = 0;
+  const byTurn: TurnDiagnostic[] = [];
+  const highlights: Array<{ kind: 'cliff' | 'cost' | 'slow'; turn: TurnDetail; diag: TurnDiagnostic }> = [];
+
+  for (let i = 0; i < turns.length; i++) {
+    const cur = turns[i];
+    const prev = i > 0 ? turns[i - 1] : null;
+    const turnIn = cur.uncachedInput + cur.cacheRead + cur.cacheWrite;
+    const isCliff =
+      turnIn >= 15_000 &&
+      ((prev !== null && prev.cacheRate >= 50 && (prev.cacheRate - cur.cacheRate >= 35 || cur.cacheRate < 25)) ||
+        (cur.uncachedInput >= 80_000 && cur.cacheRate < 20));
+    const isCostSpike = cur.costUsd >= Math.max(0.15, avgCost * 2.5);
+    const isSlow = cur.durationMs >= Math.max(15_000, avgDur * 2.0);
+
+    let extraCostUsd = 0;
+    if (isCliff) {
+      const rate = resolveRate(cur.model);
+      const savedRatio = Math.max(0, 0.85 - cur.cacheRate / 100);
+      extraCostUsd = (turnIn * savedRatio * Math.max(0, rate.input - rate.cacheRead)) / 1e6;
+      totalWasteUsd += extraCostUsd;
+      cliffCount++;
+    }
+    if (isCostSpike) costCount++;
+    if (isSlow) slowCount++;
+
+    const diag: TurnDiagnostic = { isCliff, isCostSpike, isSlow, extraCostUsd };
+    byTurn.push(diag);
+
+    if (isCliff) highlights.push({ kind: 'cliff', turn: cur, diag });
+    else if (isCostSpike) highlights.push({ kind: 'cost', turn: cur, diag });
+    else if (isSlow) highlights.push({ kind: 'slow', turn: cur, diag });
+  }
+
+  highlights.sort((a, b) => {
+    const rank = (k: 'cliff' | 'cost' | 'slow') => (k === 'cliff' ? 0 : k === 'cost' ? 1 : 2);
+    if (rank(a.kind) !== rank(b.kind)) return rank(a.kind) - rank(b.kind);
+    return b.turn.costUsd - a.turn.costUsd;
+  });
+
+  return { byTurn, cliffCount, costCount, slowCount, totalWasteUsd, highlights: highlights.slice(0, 3) };
+}
+
 function buildSessionDrilldownHtml(data: AnalyticsPayload, bootCls: string): string {
-  // Compute per-conversation aggregate totals for selector display
+  const sMeta = getScenarioMeta(state.lang);
   const convTotals = new Map<string, { total: number; calls: number }>();
   for (const b of data.buckets) {
     const conv = data.dims.conversations[b[4]];
@@ -821,118 +1021,216 @@ function buildSessionDrilldownHtml(data: AnalyticsPayload, bootCls: string): str
   const selectedId = state.selectedSessionId || sortedConvs[0]?.id || '';
 
   const optionsHtml = sortedConvs.length === 0
-    ? `<option value="">暂无本地会话记录</option>`
+    ? `<option value="">${escapeHtml(t(state.lang, 'noSessions'))}</option>`
     : sortedConvs.map(c => {
         const st = convTotals.get(c.id);
-        const info = st ? `${fmtNum(st.total)} · ${st.calls}次` : '0';
+        const info = st ? `${fmtNum(st.total)} · ${st.calls}${state.lang === 'en' ? '' : '次'}` : '0';
         return `<option value="${escapeHtml(c.id)}" ${c.id === selectedId ? 'selected' : ''}>${escapeHtml(c.title)} [${escapeHtml(c.project)} · ${info}]</option>`;
       }).join('');
 
   let bodyHtml = '';
   if (state.sessionTurnsLoading) {
-    bodyHtml = `<div class="empty-state">正在读取本机 SQLite 会话逐轮轨迹...</div>`;
+    bodyHtml = `<div class="empty-state">${escapeHtml(t(state.lang, 'loadingTurns'))}</div>`;
   } else if (state.sessionTurns?.error) {
     bodyHtml = `<div class="empty-state">${escapeHtml(state.sessionTurns.error)}</div>`;
   } else if (!state.sessionTurns || !state.sessionTurns.turns || state.sessionTurns.turns.length === 0) {
-    bodyHtml = `<div class="empty-state">请选择一个包含模型调用的会话以查看逐轮明细</div>`;
+    bodyHtml = `<div class="empty-state">${escapeHtml(t(state.lang, 'selectSessionHint'))}</div>`;
   } else {
     const s = state.sessionTurns.summary!;
     const turns = state.sessionTurns.turns;
+    const diagResult = diagnoseTurns(turns);
 
-    // Stacked Token Bar + Duration Line SVG Chart
-    const svgW = 860, svgH = 180, padL = 12, padR = 12, padT = 18, padB = 24;
+    // SVG Chart with X-axis anti-overlap + Cliff diamond markers
+    const svgW = 860, svgH = 184, padL = 12, padR = 12, padT = 20, padB = 24;
     const chartH = svgH - padT - padB;
-    const maxTok = Math.max(...turns.map(t => t.totalTokens), 1);
-    const maxDurSec = Math.max(...turns.map(t => t.durationMs / 1000), 1);
+    const maxTok = Math.max(...turns.map(tItem => tItem.totalTokens), 1);
+    const maxDurSec = Math.max(...turns.map(tItem => tItem.durationMs / 1000), 1);
     const stepW = (svgW - padL - padR) / turns.length;
     const barW = Math.min(28, Math.max(4, stepW * 0.62));
     const labelEvery = turns.length > 26 ? Math.ceil(turns.length / 18) : 1;
 
+    const labelIndices = new Set<number>();
+    let lastLblX = -999;
+    for (let idx = 0; idx < turns.length; idx++) {
+      const cx = padL + idx * stepW + stepW / 2;
+      if (idx === turns.length - 1) {
+        for (const prevIdx of Array.from(labelIndices)) {
+          const px = padL + prevIdx * stepW + stepW / 2;
+          if (cx - px < 34 && prevIdx !== 0) labelIndices.delete(prevIdx);
+        }
+        labelIndices.add(idx);
+      } else if (idx === 0 || (idx + 1) % labelEvery === 0) {
+        if (cx - lastLblX >= 34) {
+          labelIndices.add(idx);
+          lastLblX = cx;
+        }
+      }
+    }
+
     const linePts: string[] = [];
-    const barsSvg = turns.map((t, idx) => {
+    const cliffMarkersSvg: string[] = [];
+    const barsSvg = turns.map((tItem, idx) => {
       const cx = padL + idx * stepW + stepW / 2;
       const x = cx - barW / 2;
-      const totH = Math.max(3, (t.totalTokens / maxTok) * chartH);
-      const hCache = (t.cacheRead / Math.max(t.totalTokens, 1)) * totH;
-      const hNew = ((t.uncachedInput + t.cacheWrite) / Math.max(t.totalTokens, 1)) * totH;
+      const totH = Math.max(3, (tItem.totalTokens / maxTok) * chartH);
+      const hCache = (tItem.cacheRead / Math.max(tItem.totalTokens, 1)) * totH;
+      const hNew = ((tItem.uncachedInput + tItem.cacheWrite) / Math.max(tItem.totalTokens, 1)) * totH;
       const hOut = Math.max(0, totH - hCache - hNew);
 
       const yOut = padT + chartH - totH;
       const yNew = yOut + hOut;
       const yCache = yNew + hNew;
 
-      const durSec = t.durationMs / 1000;
+      const durSec = tItem.durationMs / 1000;
       const ly = padT + chartH - (durSec / maxDurSec) * (chartH * 0.9);
       linePts.push(`${cx.toFixed(1)},${ly.toFixed(1)}`);
 
-      const showLbl = idx === 0 || idx === turns.length - 1 || (idx + 1) % labelEvery === 0;
+      const dInfo = diagResult.byTurn[idx];
+      if (dInfo?.isCliff) {
+        const my = Math.max(8, yOut - 7);
+        cliffMarkersSvg.push(`<polygon points="${cx.toFixed(1)},${(my - 4.5).toFixed(1)} ${(cx + 4.5).toFixed(1)},${my.toFixed(1)} ${cx.toFixed(1)},${(my + 4.5).toFixed(1)} ${(cx - 4.5).toFixed(1)},${my.toFixed(1)}" fill="#ff2e93" stroke="#ffffff" stroke-width="0.9" style="pointer-events:none;"/>`);
+      }
+
+      const showLbl = labelIndices.has(idx);
       return `
         <g class="trend-bar" data-turn-idx="${idx}">
           <rect x="${x.toFixed(1)}" y="${padT}" width="${barW.toFixed(1)}" height="${chartH}" fill="transparent"/>
           ${hCache > 0 ? `<rect x="${x.toFixed(1)}" y="${yCache.toFixed(1)}" width="${barW.toFixed(1)}" height="${hCache.toFixed(1)}" rx="1.5" fill="#00f5a0" fill-opacity="0.82"/>` : ''}
           ${hNew > 0 ? `<rect x="${x.toFixed(1)}" y="${yNew.toFixed(1)}" width="${barW.toFixed(1)}" height="${hNew.toFixed(1)}" rx="1.5" fill="#00f0ff" fill-opacity="0.88"/>` : ''}
           ${hOut > 0 ? `<rect x="${x.toFixed(1)}" y="${yOut.toFixed(1)}" width="${barW.toFixed(1)}" height="${hOut.toFixed(1)}" rx="1.5" fill="#ff2e93" fill-opacity="0.92"/>` : ''}
-          ${showLbl ? `<text x="${cx.toFixed(1)}" y="${(svgH - 6).toFixed(1)}" text-anchor="middle" fill="var(--text-muted)" font-size="9.5" font-family="var(--font-mono)">#${t.turn}</text>` : ''}
+          ${showLbl ? `<text x="${cx.toFixed(1)}" y="${(svgH - 6).toFixed(1)}" text-anchor="middle" fill="${dInfo?.isCliff ? '#ff2e93' : 'var(--text-muted)'}" font-size="9.5" font-family="var(--font-mono)">#${tItem.turn}</text>` : ''}
         </g>
       `;
     }).join('');
 
-    const dotsSvg = turns.map((t, idx) => {
+    const dotsSvg = turns.map((tItem, idx) => {
       const cx = padL + idx * stepW + stepW / 2;
-      const ly = padT + chartH - ((t.durationMs / 1000) / maxDurSec) * (chartH * 0.9);
+      const ly = padT + chartH - ((tItem.durationMs / 1000) / maxDurSec) * (chartH * 0.9);
       return `<circle cx="${cx.toFixed(1)}" cy="${ly.toFixed(1)}" r="${turns.length > 40 ? 2 : 3}" fill="#ffd23f" style="pointer-events:none;"/>`;
     }).join('');
 
-    const rowsHtml = [...turns].reverse().map(t => {
-      const sLabel = SCENARIO_META[t.scenario]?.label || t.scenario;
-      const toolBadges = t.tools.slice(0, 3).map(tl => `<span class="tool-tag">${escapeHtml(tl)}</span>`).join('')
-        + (t.tools.length > 3 ? `<span class="tool-tag">+${t.tools.length - 3}</span>` : '');
-      return `
-        <tr>
-          <td style="color:var(--cyan);font-weight:700;">#${t.turn}</td>
-          <td style="color:var(--text-secondary);">${escapeHtml(t.day.slice(5))} ${escapeHtml(t.timeLabel)}</td>
-          <td>${escapeHtml(t.model)}</td>
-          <td>${toolBadges || `<span style="color:var(--text-muted);">${escapeHtml(sLabel)}</span>`}</td>
-          <td>${fmtNum(t.uncachedInput)}</td>
-          <td>${fmtNum(t.cacheRead)}</td>
-          <td>${fmtNum(t.output)} <span style="color:var(--text-muted);font-size:10px;">(${fmtNum(t.thinking)})</span></td>
-          <td style="color:var(--emerald);">${t.cacheRate.toFixed(1)}%</td>
-          <td>${(t.durationMs / 1000).toFixed(1)}s <span style="color:var(--text-muted);font-size:10px;">/ ${t.ttftMs > 0 ? (t.ttftMs / 1000).toFixed(1) + 's' : '--'}</span></td>
-          <td style="color:var(--amber);">${fmtMoney(t.costUsd)}</td>
-        </tr>
-      `;
-    }).join('');
+    const hasIssues = diagResult.cliffCount + diagResult.costCount + diagResult.slowCount > 0;
+    const summaryText = hasIssues
+      ? t(state.lang, 'diagSummary', {
+          cliff: diagResult.cliffCount,
+          cost: diagResult.costCount,
+          slow: diagResult.slowCount,
+          waste: fmtMoney(diagResult.totalWasteUsd)
+        })
+      : t(state.lang, 'diagHealthy');
+
+    const cardsHtml = diagResult.highlights.length > 0 ? `
+      <div class="diag-cards">
+        ${diagResult.highlights.map(h => {
+          const toolTxt = h.turn.tools.length > 0 ? h.turn.tools.slice(0, 2).join(', ') : (sMeta[h.turn.scenario]?.label || h.turn.scenario);
+          const hint = h.kind === 'cliff'
+            ? t(state.lang, 'diagCardCliffHint', { hit: h.turn.cacheRate.toFixed(1), in: fmtNum(h.turn.uncachedInput), waste: fmtMoney(h.diag.extraCostUsd) })
+            : h.kind === 'cost'
+            ? t(state.lang, 'diagCardCostHint', { cost: fmtMoney(h.turn.costUsd), in: fmtNum(h.turn.uncachedInput) })
+            : t(state.lang, 'diagCardSlowHint', { dur: (h.turn.durationMs / 1000).toFixed(1), ttft: h.turn.ttftMs > 0 ? (h.turn.ttftMs / 1000).toFixed(1) + 's' : '--' });
+          const badgeCls = h.kind === 'cliff' ? 'cliff' : h.kind === 'cost' ? 'cost' : 'slow';
+          const badgeTxt = h.kind === 'cliff' ? t(state.lang, 'diagTagCliff', { pct: h.turn.cacheRate.toFixed(0) }) : h.kind === 'cost' ? t(state.lang, 'diagTagCost') : t(state.lang, 'diagTagSlow');
+          return `
+            <button class="diag-card ${h.kind}" data-jump-turn="${h.turn.turn}" type="button">
+              <div class="diag-card-head">
+                <span style="color:var(--cyan);">#${h.turn.turn} · ${escapeHtml(toolTxt)}</span>
+                <span class="diag-tag ${badgeCls}">${escapeHtml(badgeTxt)}</span>
+              </div>
+              <div class="diag-card-sub">${escapeHtml(hint)}</div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    ` : '';
+
+    const diagPanelHtml = `
+      <div class="diag-strip">
+        <div class="diag-strip-top">
+          <span class="diag-summary ${hasIssues ? 'has-issue' : 'healthy'}">${escapeHtml(summaryText)}</span>
+          <div class="diag-pills">
+            <button class="diag-pill ${state.diagFilter === 'all' ? 'active' : ''}" data-diag-filter="all" type="button">${escapeHtml(t(state.lang, 'diagAll', { n: turns.length }))}</button>
+            <button class="diag-pill ${state.diagFilter === 'cliff' ? 'active-cliff' : ''}" data-diag-filter="cliff" type="button">${escapeHtml(t(state.lang, 'diagCliff', { n: diagResult.cliffCount }))}</button>
+            <button class="diag-pill ${state.diagFilter === 'cost' ? 'active-cost' : ''}" data-diag-filter="cost" type="button">${escapeHtml(t(state.lang, 'diagCost', { n: diagResult.costCount }))}</button>
+            <button class="diag-pill ${state.diagFilter === 'slow' ? 'active' : ''}" data-diag-filter="slow" type="button">${escapeHtml(t(state.lang, 'diagSlow', { n: diagResult.slowCount }))}</button>
+          </div>
+        </div>
+        ${cardsHtml}
+      </div>
+    `;
+
+    const indexedTurns = turns.map((tItem, idx) => ({ tItem, diag: diagResult.byTurn[idx] }))
+      .filter(({ diag }) => {
+        if (state.diagFilter === 'cliff') return diag.isCliff;
+        if (state.diagFilter === 'cost') return diag.isCostSpike;
+        if (state.diagFilter === 'slow') return diag.isSlow;
+        return true;
+      })
+      .reverse();
+
+    const rowsHtml = indexedTurns.length === 0
+      ? `<tr><td colspan="10" class="empty-state">${escapeHtml(t(state.lang, 'emptyDiagFilter'))}</td></tr>`
+      : indexedTurns.map(({ tItem, diag }) => {
+        const sLabel = sMeta[tItem.scenario]?.label || tItem.scenario;
+        const toolBadges = tItem.tools.slice(0, 3).map(tl => `<span class="tool-tag">${escapeHtml(tl)}</span>`).join('')
+          + (tItem.tools.length > 3 ? `<span class="tool-tag">+${tItem.tools.length - 3}</span>` : '');
+        const diagTags = [
+          diag.isCliff ? `<span class="diag-tag cliff">${escapeHtml(t(state.lang, 'diagTagCliff', { pct: tItem.cacheRate.toFixed(0) }))}</span>` : '',
+          diag.isCostSpike ? `<span class="diag-tag cost">${escapeHtml(t(state.lang, 'diagTagCost'))}</span>` : '',
+          diag.isSlow ? `<span class="diag-tag slow">${escapeHtml(t(state.lang, 'diagTagSlow'))}</span>` : ''
+        ].filter(Boolean).join('');
+        const rowCls = [
+          diag.isCliff ? 'turn-row-cliff' : (diag.isCostSpike || diag.isSlow ? 'turn-row-spike' : ''),
+          state.focusTurnNum === tItem.turn ? 'turn-row-focus' : ''
+        ].filter(Boolean).join(' ');
+        return `
+          <tr id="turn-row-${tItem.turn}" class="${rowCls}">
+            <td style="color:var(--cyan);font-weight:700;">#${tItem.turn}${diagTags}</td>
+            <td style="color:var(--text-secondary);">${escapeHtml(tItem.day.slice(5))} ${escapeHtml(tItem.timeLabel)}</td>
+            <td>${escapeHtml(tItem.model)}</td>
+            <td>${toolBadges || `<span style="color:var(--text-muted);">${escapeHtml(sLabel)}</span>`}</td>
+            <td>${fmtNum(tItem.uncachedInput)}</td>
+            <td>${fmtNum(tItem.cacheRead)}</td>
+            <td>${fmtNum(tItem.output)} <span style="color:var(--text-muted);font-size:10px;">(${fmtNum(tItem.thinking)})</span></td>
+            <td style="color:${diag.isCliff ? 'var(--magenta)' : 'var(--emerald)'};font-weight:${diag.isCliff ? 700 : 400};">${tItem.cacheRate.toFixed(1)}%</td>
+            <td>${(tItem.durationMs / 1000).toFixed(1)}s <span style="color:var(--text-muted);font-size:10px;">/ ${tItem.ttftMs > 0 ? (tItem.ttftMs / 1000).toFixed(1) + 's' : '--'}</span></td>
+            <td style="color:var(--amber);font-weight:${diag.isCostSpike ? 700 : 400};">${fmtMoney(tItem.costUsd)}</td>
+          </tr>
+        `;
+      }).join('');
 
     bodyHtml = `
       <div class="session-kpi-strip">
         <div class="session-kpi-chip">
-          <div class="session-kpi-k">调用轮次 <span class="est-badge exact">实测</span></div>
-          <div class="session-kpi-v" style="color:var(--cyan);">${s.turns} 轮</div>
+          <div class="session-kpi-k">${t(state.lang, 'turnCallsKpi')} <span class="est-badge exact">${t(state.lang, 'badgeExact')}</span></div>
+          <div class="session-kpi-v" style="color:var(--cyan);">${s.turns}${t(state.lang, 'turnUnit')}</div>
         </div>
         <div class="session-kpi-chip">
-          <div class="session-kpi-k">会话总消耗 <span class="est-badge exact">实测</span></div>
+          <div class="session-kpi-k">${t(state.lang, 'turnTotalKpi')} <span class="est-badge exact">${t(state.lang, 'badgeExact')}</span></div>
           <div class="session-kpi-v">${fmtNum(s.totalTokens)}</div>
         </div>
         <div class="session-kpi-chip">
-          <div class="session-kpi-k">平均缓存命中率 <span class="est-badge exact">实测</span></div>
+          <div class="session-kpi-k">${t(state.lang, 'turnCacheKpi')} <span class="est-badge exact">${t(state.lang, 'badgeExact')}</span></div>
           <div class="session-kpi-v" style="color:var(--emerald);">${s.cacheRate.toFixed(1)}%</div>
         </div>
         <div class="session-kpi-chip">
-          <div class="session-kpi-k">均耗时 / 均首字 <span class="est-badge exact">实测</span></div>
+          <div class="session-kpi-k">${t(state.lang, 'turnDurKpi')} <span class="est-badge exact">${t(state.lang, 'badgeExact')}</span></div>
           <div class="session-kpi-v" style="color:var(--amber);">${(s.avgDurationMs / 1000).toFixed(1)}s / ${s.avgTtftMs > 0 ? (s.avgTtftMs / 1000).toFixed(1) + 's' : '--'}</div>
         </div>
         <div class="session-kpi-chip">
-          <div class="session-kpi-k">API 参考费用 <span class="est-badge">估算</span></div>
+          <div class="session-kpi-k">${t(state.lang, 'turnCostKpi')} <span class="est-badge">${t(state.lang, 'estBadgeShort')}</span></div>
           <div class="session-kpi-v" style="color:var(--magenta);">${fmtMoney(s.totalCostUsd)}</div>
         </div>
       </div>
 
+      ${diagPanelHtml}
+
       <div class="turn-legend">
-        <span class="turn-legend-item"><span class="turn-legend-dot" style="background:#00f5a0;"></span>缓读 Cache Read</span>
-        <span class="turn-legend-item"><span class="turn-legend-dot" style="background:#00f0ff;"></span>新入 + 缓写</span>
-        <span class="turn-legend-item"><span class="turn-legend-dot" style="background:#ff2e93;"></span>输出 Output</span>
-        <span class="turn-legend-item"><span class="turn-legend-dot" style="background:#ffd23f;border-radius:50%;"></span>单轮耗时趋势（折线）</span>
-        <span style="margin-left:auto;color:var(--text-muted);font-family:var(--font-mono);font-size:10.5px;">悬停柱条查看逐轮详情</span>
+        <span class="turn-legend-item"><span class="turn-legend-dot" style="background:#00f5a0;"></span>${t(state.lang, 'legendCache')}</span>
+        <span class="turn-legend-item"><span class="turn-legend-dot" style="background:#00f0ff;"></span>${t(state.lang, 'legendNew')}</span>
+        <span class="turn-legend-item"><span class="turn-legend-dot" style="background:#ff2e93;"></span>${t(state.lang, 'legendOut')}</span>
+        <span class="turn-legend-item"><span class="turn-legend-dot" style="background:#ffd23f;border-radius:50%;"></span>${t(state.lang, 'legendDur')}</span>
+        <span class="turn-legend-item"><span class="turn-legend-dot" style="background:#ff2e93;transform:rotate(45deg);"></span>${t(state.lang, 'legendCliff')}</span>
+        <span style="margin-left:auto;color:var(--text-muted);font-family:var(--font-mono);font-size:10.5px;">${t(state.lang, 'hoverBarHint')}</span>
       </div>
 
       <div class="turn-chart-wrap">
@@ -941,6 +1239,7 @@ function buildSessionDrilldownHtml(data: AnalyticsPayload, bootCls: string): str
           ${barsSvg}
           ${turns.length > 1 ? `<polyline fill="none" stroke="#ffd23f" stroke-width="1.8" stroke-opacity="0.88" points="${linePts.join(' ')}" style="pointer-events:none;"/>` : ''}
           ${dotsSvg}
+          ${cliffMarkersSvg.join('')}
         </svg>
       </div>
 
@@ -948,16 +1247,16 @@ function buildSessionDrilldownHtml(data: AnalyticsPayload, bootCls: string): str
         <table class="turn-table">
           <thead>
             <tr>
-              <th>轮次</th>
-              <th>时间</th>
-              <th>模型</th>
-              <th>触发工具 / 场景</th>
-              <th>新入</th>
-              <th>缓读</th>
-              <th>输出(思考)</th>
-              <th>命中率</th>
-              <th>耗时 / 首字</th>
-              <th>费用(参考)</th>
+              <th>${t(state.lang, 'colTurn')}</th>
+              <th>${t(state.lang, 'colTime')}</th>
+              <th>${t(state.lang, 'colModel')}</th>
+              <th>${t(state.lang, 'colTools')}</th>
+              <th>${t(state.lang, 'colIn')}</th>
+              <th>${t(state.lang, 'colCache')}</th>
+              <th>${t(state.lang, 'colOutThink')}</th>
+              <th>${t(state.lang, 'colHit')}</th>
+              <th>${t(state.lang, 'colDurTtft')}</th>
+              <th>${t(state.lang, 'colCost')}</th>
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
@@ -970,8 +1269,8 @@ function buildSessionDrilldownHtml(data: AnalyticsPayload, bootCls: string): str
     <div class="cyber-card ${bootCls}" id="session-drilldown-card" style="animation-delay:0.26s">
       <div class="panel-head">
         <div>
-          <div class="panel-title"><span class="panel-title-bar"></span>单会话逐轮明细下钻（Token &amp; 耗时轨迹） <span class="est-badge exact">100% 实测</span></div>
-          <div class="panel-desc">直接读取本地会话库的每一轮模型响应：输入/缓读/输出/思考 Token、首字延迟 (TTFT) 与触发工具（也可在底部透视表切到「按会话」点击任意行跳转）</div>
+          <div class="panel-title"><span class="panel-title-bar"></span>${t(state.lang, 'sessionTitle')} <span class="est-badge exact">${t(state.lang, 'sessionExact')}</span></div>
+          <div class="panel-desc">${t(state.lang, 'sessionDesc')}</div>
         </div>
         <div class="session-bar">
           <select class="cyber-select session-select" id="session-select">${optionsHtml}</select>
@@ -986,6 +1285,8 @@ async function loadSessionTurns(convId: string, silent = false) {
   if (!convId) return;
   state.selectedSessionId = convId;
   if (!silent) {
+    state.diagFilter = 'all';
+    state.focusTurnNum = null;
     state.sessionTurnsLoading = true;
     render();
   }
@@ -1016,24 +1317,33 @@ function render() {
   if (!root) return;
 
   if (!data) {
-    root.innerHTML = `<div class="cyber-card empty-state">正在建立神经遥测连接并扫描本机 Antigravity 会话库...</div>`;
+    root.innerHTML = `<div class="cyber-card empty-state">${escapeHtml(t(state.lang, 'emptyConnecting'))}</div>`;
     return;
   }
 
   const { meta, dims, buckets } = data;
   const weights = meta.weights;
+  const sMeta = getScenarioMeta(state.lang);
+  const mLabels = getMetricLabels(state.lang);
+  const pLabels = getPivotDimLabels(state.lang);
 
   const telText = document.getElementById('telemetry-text');
   if (telText) {
-    telText.textContent = `${meta.parsedDbCount}/${meta.totalDbCount} 会话库 · ${fmtExact(meta.totalCalls)} 次调用 · ${meta.elapsedMs.toFixed(2)}ms`;
+    telText.textContent = t(state.lang, 'telSummary', {
+      parsed: meta.parsedDbCount,
+      total: meta.totalDbCount,
+      calls: fmtExact(meta.totalCalls),
+      ms: meta.elapsedMs.toFixed(2)
+    });
   }
 
-  // Daily map for heatmap & 14d trend
+  // Daily map & today's total spend for budget alert
   const dailyMap = new Map<string, {
     metricVal: number; calls: number; uncached: number; cacheRead: number; cacheWrite: number; output: number; thinking: number; costUsd: number;
     modelTotals: Map<string, number>;
   }>();
   const allActiveDays = new Set<string>();
+  let todayTotalCostUsd = 0;
 
   for (const b of buckets) {
     const day = dims.days[b[0]];
@@ -1041,6 +1351,9 @@ function render() {
     const pool = dims.pools[b[2]];
     const scenario = dims.scenarios[b[3]];
     allActiveDays.add(day);
+
+    const bcAll = calcBucketCost(b, model);
+    if (day === meta.today) todayTotalCostUsd += bcAll.totalUsd;
 
     if (state.selectedModel && model !== state.selectedModel) continue;
     if (state.selectedPool && pool !== state.selectedPool) continue;
@@ -1052,7 +1365,6 @@ function render() {
       dailyMap.set(day, entry);
     }
     const mv = calcBucketMetric(b, state.metric, weights);
-    const bc = calcBucketCost(b, model);
     entry.metricVal += mv;
     entry.calls += b[5];
     entry.uncached += b[6];
@@ -1060,8 +1372,51 @@ function render() {
     entry.cacheWrite += b[8];
     entry.output += b[9];
     entry.thinking += b[10];
-    entry.costUsd += bc.totalUsd;
+    entry.costUsd += bcAll.totalUsd;
     entry.modelTotals.set(model, (entry.modelTotals.get(model) || 0) + mv);
+  }
+
+  // Daily Budget Alert Banner
+  const budgetBar = document.getElementById('budget-alert-bar');
+  const budgetUsd = getUiPrefs().dailyBudgetUsd;
+  if (budgetBar) {
+    if (budgetUsd > 0) {
+      const pct = (todayTotalCostUsd / budgetUsd) * 100;
+      const cls = pct >= 100 ? 'danger' : pct >= 80 ? 'warn' : 'ok';
+      if (cls === 'ok') {
+        budgetBar.className = 'budget-alert-bar visible';
+        budgetBar.innerHTML = `
+          <div class="budget-pill-ok">
+            <span>🛡️ ${escapeHtml(t(state.lang, 'budgetOkMsg', { today: fmtMoney(todayTotalCostUsd), limit: fmtMoney(budgetUsd), pct: pct.toFixed(1) }))}</span>
+            <button class="alert-dismiss" id="budget-edit-jump" type="button">${escapeHtml(t(state.lang, 'budgetEditBtn'))}</button>
+          </div>
+        `;
+      } else if (!state.budgetDismissed) {
+        const msgKey = cls === 'danger' ? 'budgetOverMsg' : 'budgetWarnMsg';
+        budgetBar.className = 'budget-alert-bar visible';
+        budgetBar.innerHTML = `
+          <div class="alert-banner ${cls}">
+            <div class="alert-banner-msg">${escapeHtml(t(state.lang, msgKey, { today: fmtMoney(todayTotalCostUsd), limit: fmtMoney(budgetUsd), pct: pct.toFixed(1) }))}</div>
+            <div style="display:flex;gap:6px;">
+              <button class="alert-dismiss" id="budget-edit-jump" type="button">${escapeHtml(t(state.lang, 'budgetEditBtn'))}</button>
+              <button class="alert-dismiss" id="budget-dismiss-btn" type="button">×</button>
+            </div>
+          </div>
+        `;
+      } else {
+        budgetBar.className = 'budget-alert-bar';
+        budgetBar.innerHTML = '';
+      }
+      document.getElementById('budget-dismiss-btn')?.addEventListener('click', () => { state.budgetDismissed = true; render(); });
+      document.getElementById('budget-edit-jump')?.addEventListener('click', () => {
+        state.pricingOpen = true;
+        render();
+        document.getElementById('cfg-budget')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    } else {
+      budgetBar.className = 'budget-alert-bar';
+      budgetBar.innerHTML = '';
+    }
   }
 
   let kpiMetric = 0, kpiCalls = 0, kpiUncached = 0, kpiCacheRead = 0, kpiCacheWrite = 0, kpiOutput = 0, kpiThinking = 0, kpiDurationMs = 0;
@@ -1146,16 +1501,15 @@ function render() {
     else mainConvSet.add(conv.id);
     if (conv.hasProject) projectSet.add(conv.project);
 
-    // Build Multi-Dimensional Pivot row key
     let pKey = '', pLabel = '', pSub = '', fType: PivotRow['filterType'], fVal: string | undefined;
-    const sLabel = SCENARIO_META[scenario]?.label || scenario;
+    const sLabel = sMeta[scenario]?.label || scenario;
     switch (state.pivotDim) {
       case 'day': pKey = day; pLabel = day; fType = 'day'; fVal = day; break;
       case 'model': pKey = model; pLabel = model; pSub = pool; fType = 'model'; fVal = model; break;
       case 'pool': pKey = pool; pLabel = pool; fType = 'pool'; fVal = pool; break;
       case 'scenario': pKey = scenario; pLabel = sLabel; fType = 'scenario'; fVal = scenario; break;
       case 'project': pKey = conv.project; pLabel = conv.project; break;
-      case 'conversation': pKey = conv.id; pLabel = conv.title; pSub = conv.project + (conv.isSubagent ? ' · 子Agent' : ''); break;
+      case 'conversation': pKey = conv.id; pLabel = conv.title; pSub = conv.project + (conv.isSubagent ? (state.lang === 'en' ? ' · Subagent' : ' · 子Agent') : ''); break;
       case 'day_model': pKey = `${day}||${model}`; pLabel = `${day} · ${model}`; pSub = pool; break;
       case 'model_scenario': pKey = `${model}||${scenario}`; pLabel = `${model} · ${sLabel}`; pSub = pool; break;
     }
@@ -1180,7 +1534,6 @@ function render() {
     pr.savedUsd += bc.savedUsd;
   }
 
-  // Finalize pivot rows (cacheRate, search filter, sort)
   const searchQ = state.pivotSearch.trim().toLowerCase();
   const pivotRowsAll: PivotRow[] = [];
   for (const r of pivotMap.values()) {
@@ -1193,13 +1546,17 @@ function render() {
   }
   pivotRowsAll.sort((a, b) => {
     const dir = state.pivotSortDir === 'asc' ? 1 : -1;
-    if (state.pivotSortKey === 'label') return a.label.localeCompare(b.label, 'zh-CN') * dir;
+    if (state.pivotSortKey === 'label') return a.label.localeCompare(b.label, state.lang === 'en' ? 'en' : 'zh-CN') * dir;
     return ((a[state.pivotSortKey] as number) - (b[state.pivotSortKey] as number)) * dir;
   });
 
   const totalInput = kpiUncached + kpiCacheRead + kpiCacheWrite;
+  const kpiTotalRaw = totalInput + kpiOutput;
   const cacheRate = totalInput > 0 ? (kpiCacheRead / totalInput) * 100 : 0;
-  const rangeSpan = state.selectedDay ? 1 : (getRangeDays(state.range) || Math.max(windowActiveDays.size, 1));
+  const customSpan = (state.customStart && state.customEnd)
+    ? Math.max(1, Math.floor((parseDateLocal(state.customEnd).getTime() - parseDateLocal(state.customStart).getTime()) / 86400000) + 1)
+    : Math.max(windowActiveDays.size, 1);
+  const rangeSpan = state.selectedDay ? 1 : (state.range === 'custom' ? customSpan : (getRangeDays(state.range) || Math.max(windowActiveDays.size, 1)));
   const activeDayCount = windowActiveDays.size;
 
   let peakDay = '--', peakVal = 0;
@@ -1215,33 +1572,17 @@ function render() {
   const pctCache = (kpiCacheRead / totalForBar) * 100;
   const pctOutput = ((kpiOutput + kpiCacheWrite) / totalForBar) * 100;
 
-  // Save snapshot for export (with period comparison)
-  const comparisons = computePeriodComparison(data);
-  lastComputedSnapshot = {
-    kpiMetric, kpiCalls, kpiUncached, kpiCacheRead, kpiCacheWrite, kpiOutput, kpiThinking, cacheRate,
-    costBreakdown,
-    comparisons,
-    models: Array.from(modelAgg.values()).sort((a, b) => b.metricVal - a.metricVal).map(m => {
-      const mIn = m.uncached + m.cacheRead + m.cacheWrite;
-      return { name: m.name, pool: m.pool, calls: m.calls, metricVal: m.metricVal, costUsd: m.costUsd, savedUsd: m.savedUsd, cacheRate: mIn > 0 ? (m.cacheRead / mIn) * 100 : 0 };
-    }),
-    scenarios: Array.from(scenarioAgg.values()).sort((a, b) => b.metricVal - a.metricVal).map(s => ({
-      key: s.key, label: SCENARIO_META[s.key]?.label || s.key, calls: s.calls, metricVal: s.metricVal, costUsd: s.costUsd
-    })),
-    pivotRows: pivotRowsAll
-  };
-
-  // Active filter chips
+  // Filter chips
   const filterBar = document.getElementById('filter-bar');
   const chips: string[] = [];
-  if (state.selectedDay) chips.push(`<span class="filter-chip" data-clear="day">日期: ${escapeHtml(state.selectedDay)} ×</span>`);
-  if (state.selectedModel) chips.push(`<span class="filter-chip" data-clear="model">模型: ${escapeHtml(state.selectedModel)} ×</span>`);
-  if (state.selectedPool) chips.push(`<span class="filter-chip" data-clear="pool">配额池: ${escapeHtml(state.selectedPool)} ×</span>`);
-  if (state.selectedScenario) chips.push(`<span class="filter-chip" data-clear="scenario">场景: ${escapeHtml(SCENARIO_META[state.selectedScenario]?.label || state.selectedScenario)} ×</span>`);
+  if (state.selectedDay) chips.push(`<span class="filter-chip" data-clear="day">${escapeHtml(t(state.lang, 'filterDay', { v: state.selectedDay }))}</span>`);
+  if (state.selectedModel) chips.push(`<span class="filter-chip" data-clear="model">${escapeHtml(t(state.lang, 'filterModel', { v: state.selectedModel }))}</span>`);
+  if (state.selectedPool) chips.push(`<span class="filter-chip" data-clear="pool">${escapeHtml(t(state.lang, 'filterPool', { v: state.selectedPool }))}</span>`);
+  if (state.selectedScenario) chips.push(`<span class="filter-chip" data-clear="scenario">${escapeHtml(t(state.lang, 'filterScenario', { v: sMeta[state.selectedScenario]?.label || state.selectedScenario }))}</span>`);
   if (filterBar) {
     if (chips.length > 0) {
       filterBar.classList.add('visible');
-      filterBar.innerHTML = `<span class="filter-label">⚡ 联动过滤</span>${chips.join('')}<button class="filter-clear" id="clear-all-filters">清除全部</button>`;
+      filterBar.innerHTML = `<span class="filter-label">${escapeHtml(t(state.lang, 'filterLabel'))}</span>${chips.join('')}<button class="filter-clear" id="clear-all-filters">${escapeHtml(t(state.lang, 'clearAll'))}</button>`;
     } else {
       filterBar.classList.remove('visible');
       filterBar.innerHTML = '';
@@ -1267,7 +1608,7 @@ function render() {
       const cellDate = new Date(startMonday);
       cellDate.setDate(startMonday.getDate() + w * 7 + d);
       const dayStr = formatDateLocal(cellDate);
-      if (d === 0 && (w === 0 || cellDate.getDate() <= 7)) monthLabel = `${cellDate.getMonth() + 1}月`;
+      if (d === 0 && (w === 0 || cellDate.getDate() <= 7)) monthLabel = getMonthLabel(state.lang, cellDate.getMonth() + 1);
       const future = cellDate.getTime() > todayDate.getTime();
       const inRange = isDayInRange(dayStr, meta.today, state.range);
       const val = dailyMap.get(dayStr)?.metricVal || 0;
@@ -1284,6 +1625,7 @@ function render() {
     return ratio >= 0.75 ? 4 : ratio >= 0.45 ? 3 : ratio >= 0.18 ? 2 : 1;
   }
 
+  const weekdayNames = getWeekdayLabels(state.lang);
   let chartHtml = '';
   if (state.chartView === 'heatmap') {
     const monthHtml = `<div></div>` + monthLabels.map(m => `<div>${escapeHtml(m)}</div>`).join('');
@@ -1292,7 +1634,7 @@ function render() {
       const cls = ['day-cell', lv > 0 ? `lv-${lv}` : '', c.future ? 'future' : '', !c.inRange && !c.future ? 'out-range' : '', state.selectedDay === c.dayStr ? 'selected' : ''].filter(Boolean).join(' ');
       return `<div class="${cls}" data-day="${c.dayStr}"></div>`;
     }).join('')}</div>`).join('');
-    chartHtml = `<div class="heatmap-wrap"><div class="heatmap-inner"><div class="heatmap-months">${monthHtml}</div><div class="heatmap-body"><div class="weekday-col"><div>一</div><div></div><div>三</div><div></div><div>五</div><div></div><div>日</div></div>${colsHtml}</div></div></div>`;
+    chartHtml = `<div class="heatmap-wrap"><div class="heatmap-inner"><div class="heatmap-months">${monthHtml}</div><div class="heatmap-body"><div class="weekday-col"><div>${weekdayNames[0]}</div><div></div><div>${weekdayNames[2]}</div><div></div><div>${weekdayNames[4]}</div><div></div><div>${weekdayNames[6]}</div></div>${colsHtml}</div></div></div>`;
   } else {
     const trendDays: Array<{ dayStr: string; label: string; val: number }> = [];
     let maxTrend = 0;
@@ -1316,7 +1658,7 @@ function render() {
     chartHtml = `<div class="trend-wrap"><svg class="trend-svg" viewBox="0 0 ${svgW} ${svgH}" preserveAspectRatio="none"><defs><linearGradient id="barCyan" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#00f0ff"/><stop offset="100%" stop-color="#b16dff" stop-opacity="0.5"/></linearGradient><linearGradient id="barMag" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffd23f"/><stop offset="100%" stop-color="#ff2e93" stop-opacity="0.85"/></linearGradient></defs><line x1="${padL}" y1="${padT + chartH}" x2="${svgW - padR}" y2="${padT + chartH}" stroke="var(--border-subtle)" stroke-dasharray="3 3"/>${bars}</svg></div>`;
   }
 
-  // Aggregate hourlyBuckets (7x24 weekday-hour matrix + 24h totals)
+  // Hourly 7x24 matrix & 24h bars
   interface HourCellAgg {
     metricVal: number;
     calls: number;
@@ -1393,7 +1735,6 @@ function render() {
     return ratio >= 0.75 ? 4 : ratio >= 0.45 ? 3 : ratio >= 0.18 ? 2 : 1;
   }
 
-  const weekdayNames = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
   let hourlyChartHtml = '';
   if (state.hourlyView === 'matrix') {
     const axisHtml = `<div></div>` + Array.from({ length: 24 }, (_, h) => `<div>${String(h).padStart(2, '0')}</div>`).join('');
@@ -1428,11 +1769,38 @@ function render() {
   const daytimePct = totalHourMetric > 0 ? ((daytimeMetric / totalHourMetric) * 100).toFixed(1) : '0.0';
   const nightPct = totalHourMetric > 0 ? ((nightMetric / totalHourMetric) * 100).toFixed(1) : '0.0';
 
+  // Save snapshot for export & poster
+  const comparisons = computePeriodComparison(data);
+  lastComputedSnapshot = {
+    kpiMetric, kpiTotalRaw, kpiCalls, kpiUncached, kpiCacheRead, kpiCacheWrite, kpiOutput, kpiThinking, cacheRate,
+    activeDayCount,
+    streakDays,
+    peakHour,
+    hourTotalsMetric: hourTotals.map(h => h.metricVal),
+    costBreakdown,
+    comparisons,
+    models: Array.from(modelAgg.values()).sort((a, b) => b.metricVal - a.metricVal).map(m => {
+      const mIn = m.uncached + m.cacheRead + m.cacheWrite;
+      return { name: m.name, pool: m.pool, calls: m.calls, metricVal: m.metricVal, costUsd: m.costUsd, savedUsd: m.savedUsd, cacheRate: mIn > 0 ? (m.cacheRead / mIn) * 100 : 0 };
+    }),
+    scenarios: Array.from(scenarioAgg.values()).sort((a, b) => b.metricVal - a.metricVal).map(s => ({
+      key: s.key,
+      label: sMeta[s.key]?.label || s.key,
+      color: sMeta[s.key]?.color || '#00f0ff',
+      calls: s.calls,
+      metricVal: s.metricVal,
+      costUsd: s.costUsd
+    })),
+    pivotRows: pivotRowsAll
+  };
+
   // Models & Scenarios
   const modelSource = state.modelView === 'model' ? Array.from(modelAgg.values()) : Array.from(poolAgg.values());
   modelSource.sort((a, b) => b.metricVal - a.metricVal);
   const modelSum = modelSource.reduce((s, x) => s + x.metricVal, 0) || 1;
-  const modelRowsHtml = modelSource.length === 0 ? `<div class="empty-state">当前过滤条件下暂无模型调用记录</div>` : modelSource.map(item => {
+  const cacheWord = state.lang === 'en' ? 'Hit ' : '缓';
+  const callWord = t(state.lang, 'callsUnit');
+  const modelRowsHtml = modelSource.length === 0 ? `<div class="empty-state">${escapeHtml(t(state.lang, 'noModelData'))}</div>` : modelSource.map(item => {
     const share = (item.metricVal / modelSum) * 100;
     const mIn = item.uncached + item.cacheRead + item.cacheWrite;
     const mCache = mIn > 0 ? (item.cacheRead / mIn) * 100 : 0;
@@ -1447,8 +1815,8 @@ function render() {
             ${state.modelView === 'model' ? `<span class="pool-badge ${poolCls}">${escapeHtml(item.pool)}</span>` : ''}
           </div>
           <div class="rank-stats">
-            <span>${fmtExact(item.calls)}次</span>
-            <span>· 缓${mCache.toFixed(0)}%</span>
+            <span>${fmtExact(item.calls)}${callWord}</span>
+            <span>· ${cacheWord}${mCache.toFixed(0)}%</span>
             <span style="color:var(--emerald);">${fmtMoney(item.costUsd)}</span>
             <strong>${fmtNum(item.metricVal)}</strong>
             <span>${share.toFixed(1)}%</span>
@@ -1461,8 +1829,8 @@ function render() {
 
   const scenarioList = Array.from(scenarioAgg.values()).sort((a, b) => b.metricVal - a.metricVal);
   const scenarioSum = scenarioList.reduce((s, x) => s + x.metricVal, 0) || 1;
-  const scenarioRowsHtml = scenarioList.length === 0 ? `<div class="empty-state">当前过滤条件下暂无场景轨迹记录</div>` : scenarioList.map(item => {
-    const metaInfo = SCENARIO_META[item.key] || { label: item.key, desc: '', color: '#00f0ff', grad: 'linear-gradient(90deg, #00f0ff, #38bdf8)' };
+  const scenarioRowsHtml = scenarioList.length === 0 ? `<div class="empty-state">${escapeHtml(t(state.lang, 'noScenarioData'))}</div>` : scenarioList.map(item => {
+    const metaInfo = sMeta[item.key] || { label: item.key, desc: '', color: '#00f0ff', grad: 'linear-gradient(90deg, #00f0ff, #38bdf8)' };
     const share = (item.metricVal / scenarioSum) * 100;
     const isSelected = state.selectedScenario === item.key;
     return `
@@ -1473,7 +1841,7 @@ function render() {
             <span class="rank-name">${escapeHtml(metaInfo.label)}</span>
           </div>
           <div class="rank-stats">
-            <span>${fmtExact(item.calls)}次</span>
+            <span>${fmtExact(item.calls)}${callWord}</span>
             <span style="color:var(--emerald);">${fmtMoney(item.costUsd)}</span>
             <strong>${fmtNum(item.metricVal)}</strong>
             <span>${share.toFixed(1)}%</span>
@@ -1485,36 +1853,38 @@ function render() {
     `;
   }).join('');
 
-  // Subscription leverage calculation
+  // Subscription leverage & pricing drawer
   const subUsd = Math.max(0, state.pricing.monthlySubUsd);
   const leveragePct = subUsd > 0 ? (costBreakdown.totalUsd / subUsd) * 100 : 0;
   const leverageX = subUsd > 0 ? (costBreakdown.totalUsd / subUsd) : 0;
 
-  // Pricing editor drawer HTML
   const knownModels = Array.from(new Set([...dims.models, ...Object.keys(state.pricing.rates).filter(k => k !== '__default__')])).slice(0, 12);
   const pricingDrawerHtml = state.pricingOpen ? `
     <div class="pricing-drawer">
       <div class="pricing-global-row">
-        <label class="cyber-field">USD → CNY 汇率
+        <label class="cyber-field">${escapeHtml(t(state.lang, 'cfgFx'))}
           <input class="cyber-input" id="cfg-fx" type="number" step="0.05" min="0.1" value="${state.pricing.usdToCny}" />
         </label>
-        <label class="cyber-field">月订阅参考价 (USD)
+        <label class="cyber-field">${escapeHtml(t(state.lang, 'cfgSub'))}
           <input class="cyber-input" id="cfg-sub" type="number" step="1" min="0" value="${state.pricing.monthlySubUsd}" />
         </label>
+        <label class="cyber-field">${escapeHtml(t(state.lang, 'cfgBudget'))}
+          <input class="cyber-input" id="cfg-budget" type="number" step="0.5" min="0" value="${budgetUsd}" />
+        </label>
         <div style="margin-left:auto;display:flex;gap:8px;">
-          <button class="action-btn emerald" id="cfg-save-btn" type="button">保存配置</button>
-          <button class="action-btn" id="cfg-close-btn" type="button">收起</button>
+          <button class="action-btn emerald" id="cfg-save-btn" type="button">${escapeHtml(t(state.lang, 'cfgSave'))}</button>
+          <button class="action-btn" id="cfg-close-btn" type="button">${escapeHtml(t(state.lang, 'cfgHide'))}</button>
         </div>
       </div>
       <div style="overflow-x:auto;">
         <table class="rate-table">
           <thead>
             <tr>
-              <th>模型名称（单位：USD / 1M Tokens）</th>
-              <th>新入 Input</th>
-              <th>缓读 Cache Read</th>
-              <th>缓写 Cache Write</th>
-              <th>输出 Output</th>
+              <th>${escapeHtml(t(state.lang, 'cfgThModel'))}</th>
+              <th>${escapeHtml(t(state.lang, 'cfgThIn'))}</th>
+              <th>${escapeHtml(t(state.lang, 'cfgThCr'))}</th>
+              <th>${escapeHtml(t(state.lang, 'cfgThCw'))}</th>
+              <th>${escapeHtml(t(state.lang, 'cfgThOut'))}</th>
             </tr>
           </thead>
           <tbody>
@@ -1536,7 +1906,7 @@ function render() {
     </div>
   ` : '';
 
-  // Multi-Dimensional Pivot Table HTML
+  // Pivot Table HTML
   const visiblePivot = state.pivotLimit > 0 ? pivotRowsAll.slice(0, state.pivotLimit) : pivotRowsAll;
   const pivotTotalMetric = pivotRowsAll.reduce((s, r) => s + r.metricVal, 0) || 1;
   const pivotSum = pivotRowsAll.reduce((acc, r) => {
@@ -1555,11 +1925,11 @@ function render() {
   }
 
   const pivotBodyHtml = visiblePivot.length === 0
-    ? `<tr><td colspan="10" class="empty-state">当前条件或关键词下无匹配记录</td></tr>`
+    ? `<tr><td colspan="10" class="empty-state">${escapeHtml(t(state.lang, 'pivotEmpty'))}</td></tr>`
     : visiblePivot.map(r => {
       const share = (r.metricVal / pivotTotalMetric) * 100;
       const clickAttr = state.pivotDim === 'conversation'
-        ? `class="clickable" data-inspect-session="${escapeHtml(r.key)}" title="点击跳转到单会话逐轮明细"`
+        ? `class="clickable" data-inspect-session="${escapeHtml(r.key)}" title="${escapeHtml(t(state.lang, 'pivotClickConv'))}"`
         : (r.filterType ? `class="clickable" data-pfilter-type="${r.filterType}" data-pfilter-val="${escapeHtml(r.filterVal || '')}"` : '');
       return `
         <tr ${clickAttr}>
@@ -1587,33 +1957,33 @@ function render() {
       `;
     }).join('');
 
-  const mInfo = METRIC_LABELS[state.metric];
+  const mInfo = mLabels[state.metric];
   const bootCls = !state.booted ? 'animate-in' : '';
 
   const compareSectionHtml = `
     <div class="cyber-card ${bootCls}" style="animation-delay:0.24s">
       <div class="panel-head">
         <div>
-          <div class="panel-title"><span class="panel-title-bar"></span>周期环比对比（今日 vs 昨日 · 近 7 天 vs 前 7 天） <span class="est-badge exact">本地实测</span></div>
-          <div class="panel-desc">基于本机桌面端真实调用日志对比用量、调用频次、缓存命中率变化与参考费用（随模型/场景过滤联动）</div>
+          <div class="panel-title"><span class="panel-title-bar"></span>${escapeHtml(t(state.lang, 'compareTitle'))} <span class="est-badge exact">${escapeHtml(t(state.lang, 'compareExact'))}</span></div>
+          <div class="panel-desc">${escapeHtml(t(state.lang, 'compareDesc'))}</div>
         </div>
         <span class="kpi-tag">PERIOD COMPARE</span>
       </div>
       <div class="compare-grid">
         ${buildComparePodHtml({
-          title: '今日 vs 昨日',
+          title: t(state.lang, 'todayVsYesterday'),
           tag: 'TODAY vs YESTERDAY',
-          curLabel: '今日',
-          prevLabel: '昨日',
+          curLabel: t(state.lang, 'todayLbl'),
+          prevLabel: t(state.lang, 'yesterdayLbl'),
           cur: comparisons.today,
           prev: comparisons.yesterday
         })}
         ${buildComparePodHtml({
-          title: '近 7 天 vs 前 7 天',
+          title: t(state.lang, 'last7VsPrev7'),
           tag: '7D vs PREV 7D',
           tagCls: 'mag',
-          curLabel: '近7天',
-          prevLabel: '前7天',
+          curLabel: t(state.lang, 'last7Lbl'),
+          prevLabel: t(state.lang, 'prev7Lbl'),
           cur: comparisons.last7d,
           prev: comparisons.prev7d
         })}
@@ -1622,17 +1992,18 @@ function render() {
   `;
 
   const sessionDrilldownHtml = buildSessionDrilldownHtml(data, bootCls);
+  const pkHour = String(peakHour).padStart(2, '0');
 
   root.innerHTML = `
     <div class="kpi-grid">
       <div class="cyber-card kpi-card theme-pink ${bootCls}" style="animation-delay:0.03s">
-        <div class="kpi-ribbon"><span class="kpi-code">TOKEN_01</span><span>${mInfo.cardTitle} <span class="est-badge ${state.metric === 'weighted' ? '' : 'exact'}">${state.metric === 'weighted' ? '经验估算' : '实测'}</span></span></div>
+        <div class="kpi-ribbon"><span class="kpi-code">TOKEN_01</span><span>${escapeHtml(mInfo.cardTitle)} <span class="est-badge ${state.metric === 'weighted' ? '' : 'exact'}">${escapeHtml(state.metric === 'weighted' ? t(state.lang, 'badgeEst') : t(state.lang, 'badgeExact'))}</span></span></div>
         <div class="kpi-body">
           <div class="kpi-value-row">
             <div class="kpi-value pink" data-count-target="${kpiMetric}" data-count-mode="compact">${fmtNum(kpiMetric)}</div>
             ${buildEqBars('pink', [35, 78, 52, 95, 64, 88])}
           </div>
-          <div class="kpi-sub">新入 ${fmtNum(kpiUncached)} · 缓读 ${fmtNum(kpiCacheRead)} · 出 ${fmtNum(kpiOutput)}</div>
+          <div class="kpi-sub">${escapeHtml(t(state.lang, 'kpiTokenSub', { in: fmtNum(kpiUncached), cr: fmtNum(kpiCacheRead), out: fmtNum(kpiOutput) }))}</div>
           <div class="kpi-meter">
             <div class="kpi-meter-seg" style="width:${pctUncached.toFixed(1)}%;background:var(--cyan);"></div>
             <div class="kpi-meter-seg" style="width:${pctCache.toFixed(1)}%;background:var(--emerald);"></div>
@@ -1642,46 +2013,46 @@ function render() {
       </div>
 
       <div class="cyber-card kpi-card theme-cyan ${bootCls}" style="animation-delay:0.08s">
-        <div class="kpi-ribbon"><span class="kpi-code">CACHE_02</span><span>平均缓存命中率 <span class="est-badge exact">实测</span></span></div>
+        <div class="kpi-ribbon"><span class="kpi-code">CACHE_02</span><span>${escapeHtml(t(state.lang, 'kpiCacheTitle'))} <span class="est-badge exact">${escapeHtml(t(state.lang, 'badgeExact'))}</span></span></div>
         <div class="kpi-body">
           <div class="kpi-value-row">
             <div class="kpi-value cyan" data-count-target="${cacheRate.toFixed(1)}" data-count-mode="percent">${cacheRate.toFixed(1)}%</div>
             ${buildEqBars('cyan', [68, 92, 48, 86, 100, 62])}
           </div>
-          <div class="kpi-sub">总输入 ${fmtNum(totalInput)} · 思考 ${fmtNum(kpiThinking)}</div>
+          <div class="kpi-sub">${escapeHtml(t(state.lang, 'kpiCacheSub', { tot: fmtNum(totalInput), think: fmtNum(kpiThinking) }))}</div>
         </div>
       </div>
 
       <div class="cyber-card kpi-card theme-emerald ${bootCls}" style="animation-delay:0.13s">
-        <div class="kpi-ribbon"><span class="kpi-code">COST_03</span><span>API 预估费用 <span class="est-badge">参考估算</span></span></div>
+        <div class="kpi-ribbon"><span class="kpi-code">COST_03</span><span>${escapeHtml(t(state.lang, 'kpiCostTitle'))} <span class="est-badge">${escapeHtml(t(state.lang, 'badgeRefEst'))}</span></span></div>
         <div class="kpi-body">
           <div class="kpi-value-row">
             <div class="kpi-value emerald" data-count-target="${costBreakdown.totalUsd.toFixed(4)}" data-count-mode="money">${fmtMoney(costBreakdown.totalUsd, true)}</div>
             ${buildEqBars('emerald', [44, 72, 96, 60, 88, 54])}
           </div>
-          <div class="kpi-sub">缓存约省 ${fmtMoney(costBreakdown.savedUsd)} · 约 $${costBreakdown.totalUsd.toFixed(2)}</div>
+          <div class="kpi-sub">${escapeHtml(t(state.lang, 'kpiCostSub', { saved: fmtMoney(costBreakdown.savedUsd), usd: costBreakdown.totalUsd.toFixed(2) }))}</div>
         </div>
       </div>
 
       <div class="cyber-card kpi-card theme-amber ${bootCls}" style="animation-delay:0.18s">
-        <div class="kpi-ribbon"><span class="kpi-code">PEAK_04</span><span>活跃天数 &amp; 峰值</span></div>
+        <div class="kpi-ribbon"><span class="kpi-code">PEAK_04</span><span>${escapeHtml(t(state.lang, 'kpiPeakTitle'))}</span></div>
         <div class="kpi-body">
           <div class="kpi-value-row">
-            <div class="kpi-value amber"><span data-count-target="${activeDayCount}" data-count-mode="int">${activeDayCount}</span><span class="kpi-unit">/ ${rangeSpan}天</span></div>
+            <div class="kpi-value amber"><span data-count-target="${activeDayCount}" data-count-mode="int">${activeDayCount}</span><span class="kpi-unit">${escapeHtml(t(state.lang, 'kpiDaysUnit', { span: rangeSpan }))}</span></div>
             ${buildEqBars('amber', [42, 65, 90, 50, 84, 72])}
           </div>
-          <div class="kpi-sub">峰值 ${peakDay}（${fmtNum(peakVal)}） · 均耗时 ${avgLatencySec}s</div>
+          <div class="kpi-sub">${escapeHtml(t(state.lang, 'kpiPeakSub', { day: peakDay, val: fmtNum(peakVal), sec: avgLatencySec }))}</div>
         </div>
       </div>
 
       <div class="cyber-card kpi-card theme-violet ${bootCls}" style="animation-delay:0.23s">
-        <div class="kpi-ribbon"><span class="kpi-code">SCOPE_05</span><span>归因覆盖范围</span></div>
+        <div class="kpi-ribbon"><span class="kpi-code">SCOPE_05</span><span>${escapeHtml(t(state.lang, 'kpiScopeTitle'))}</span></div>
         <div class="kpi-body">
           <div class="kpi-value-row">
-            <div class="kpi-value violet"><span data-count-target="${mainConvSet.size}" data-count-mode="int">${mainConvSet.size}</span><span class="kpi-unit">主会话</span></div>
+            <div class="kpi-value violet"><span data-count-target="${mainConvSet.size}" data-count-mode="int">${mainConvSet.size}</span><span class="kpi-unit">${escapeHtml(t(state.lang, 'kpiMainSessUnit'))}</span></div>
             ${buildEqBars('violet', [56, 82, 46, 74, 94, 58])}
           </div>
-          <div class="kpi-sub">覆盖 ${projectSet.size} 项目 · 含 ${subConvSet.size} 子 Agent</div>
+          <div class="kpi-sub">${escapeHtml(t(state.lang, 'kpiScopeSub', { proj: projectSet.size, sub: subConvSet.size }))}</div>
         </div>
       </div>
     </div>
@@ -1693,41 +2064,41 @@ function render() {
     <div class="cyber-card ${bootCls}" style="animation-delay:0.28s">
       <div class="panel-head">
         <div>
-          <div class="panel-title"><span class="panel-title-bar"></span>API 费用精算与订阅杠杆 <span class="est-badge">参考估算 · 非官方账单</span></div>
-          <div class="panel-desc">按参考百万 Token 单价估算（非实际订阅扣费，可点击右侧按钮自定义单价与汇率）</div>
+          <div class="panel-title"><span class="panel-title-bar"></span>${escapeHtml(t(state.lang, 'costTitle'))} <span class="est-badge">${escapeHtml(t(state.lang, 'costBadge'))}</span></div>
+          <div class="panel-desc">${escapeHtml(t(state.lang, 'costDesc'))}</div>
         </div>
         <div style="display:flex;align-items:center;gap:8px;">
           <span class="kpi-tag">1 USD = ${state.pricing.usdToCny} CNY</span>
-          <button class="action-btn" id="pricing-drawer-toggle" type="button">⚙ ${state.pricingOpen ? '收起单价配置' : '自定义单价与汇率'}</button>
+          <button class="action-btn" id="pricing-drawer-toggle" type="button">⚙ ${escapeHtml(state.pricingOpen ? t(state.lang, 'cfgClose') : t(state.lang, 'cfgOpen'))}</button>
         </div>
       </div>
       <div class="cost-grid">
         <div class="cost-mini">
-          <div class="cost-mini-label"><span>新入输入费用</span><span style="color:var(--cyan);">INPUT</span></div>
+          <div class="cost-mini-label"><span>${escapeHtml(t(state.lang, 'costIn'))}</span><span style="color:var(--cyan);">INPUT</span></div>
           <div class="cost-mini-val">${fmtMoney(costBreakdown.inputUsd)}</div>
           <div class="cost-mini-sub">${fmtNum(kpiUncached)} Tokens</div>
         </div>
         <div class="cost-mini">
-          <div class="cost-mini-label"><span>缓存读取费用</span><span style="color:var(--emerald);">CACHE READ</span></div>
+          <div class="cost-mini-label"><span>${escapeHtml(t(state.lang, 'costCr'))}</span><span style="color:var(--emerald);">CACHE READ</span></div>
           <div class="cost-mini-val">${fmtMoney(costBreakdown.cacheReadUsd)}</div>
-          <div class="cost-mini-sub">${fmtNum(kpiCacheRead)} Tokens · 已省 ${fmtMoney(costBreakdown.savedUsd)}</div>
+          <div class="cost-mini-sub">${escapeHtml(t(state.lang, 'costCrSub', { tok: fmtNum(kpiCacheRead), saved: fmtMoney(costBreakdown.savedUsd) }))}</div>
         </div>
         <div class="cost-mini">
-          <div class="cost-mini-label"><span>输出与思考费用</span><span style="color:var(--magenta);">OUTPUT</span></div>
+          <div class="cost-mini-label"><span>${escapeHtml(t(state.lang, 'costOut'))}</span><span style="color:var(--magenta);">OUTPUT</span></div>
           <div class="cost-mini-val">${fmtMoney(costBreakdown.outputUsd)}</div>
-          <div class="cost-mini-sub">${fmtNum(kpiOutput)} Tokens（含思考 ${fmtNum(kpiThinking)}）</div>
+          <div class="cost-mini-sub">${escapeHtml(t(state.lang, 'costOutSub', { tok: fmtNum(kpiOutput), think: fmtNum(kpiThinking) }))}</div>
         </div>
         <div class="cost-mini">
-          <div class="cost-mini-label"><span>无缓存原价对比</span><span style="color:var(--amber);">NO-CACHE</span></div>
+          <div class="cost-mini-label"><span>${escapeHtml(t(state.lang, 'costNoCache'))}</span><span style="color:var(--amber);">NO-CACHE</span></div>
           <div class="cost-mini-val">${fmtMoney(costBreakdown.totalUsd + costBreakdown.savedUsd)}</div>
-          <div class="cost-mini-sub">缓存降本 ${(costBreakdown.totalUsd + costBreakdown.savedUsd) > 0 ? ((costBreakdown.savedUsd / (costBreakdown.totalUsd + costBreakdown.savedUsd)) * 100).toFixed(1) : '0.0'}%</div>
+          <div class="cost-mini-sub">${escapeHtml(t(state.lang, 'costNoCacheSub', { pct: (costBreakdown.totalUsd + costBreakdown.savedUsd) > 0 ? ((costBreakdown.savedUsd / (costBreakdown.totalUsd + costBreakdown.savedUsd)) * 100).toFixed(1) : '0.0' }))}</div>
         </div>
       </div>
       <div class="sub-compare-bar">
         <div>
-          <strong style="color:var(--emerald);">订阅回本分析：</strong>
-          当前筛选窗口 API 等值 <strong>${fmtMoney(costBreakdown.totalUsd)}</strong>
-          ${subUsd > 0 ? ` · 相对月订阅 ${fmtMoney(subUsd)}（$${subUsd}/月）已达 <strong style="color:var(--cyan);">${leveragePct.toFixed(1)}%</strong>（${leverageX.toFixed(2)}x）` : ''}
+          <strong style="color:var(--emerald);">${escapeHtml(t(state.lang, 'subLeverage'))}</strong>
+          ${t(state.lang, 'subCompareText', { total: fmtMoney(costBreakdown.totalUsd) })}
+          ${subUsd > 0 ? t(state.lang, 'subCompareRatio', { sub: fmtMoney(subUsd), subUsd, pct: leveragePct.toFixed(1), x: leverageX.toFixed(2) }) : ''}
         </div>
         ${subUsd > 0 ? `
           <div class="sub-progress-wrap">
@@ -1741,41 +2112,41 @@ function render() {
     <div class="cyber-card ${bootCls}" style="animation-delay:0.30s">
       <div class="panel-head">
         <div>
-          <div class="panel-title"><span class="panel-title-bar"></span>按日消耗记录</div>
-          <div class="panel-desc">悬停查看单日详情与费用，点击任意日期格子或柱条可联动过滤全局视图与多维透视表</div>
+          <div class="panel-title"><span class="panel-title-bar"></span>${escapeHtml(t(state.lang, 'dailyTitle'))}</div>
+          <div class="panel-desc">${escapeHtml(t(state.lang, 'dailyDesc'))}</div>
         </div>
         <div class="heatmap-controls">
           <div class="seg-group">
-            <button class="seg-btn ${state.chartView === 'heatmap' ? 'active' : ''}" data-chart="heatmap">贡献网格</button>
-            <button class="seg-btn ${state.chartView === 'trend' ? 'active' : ''}" data-chart="trend">近14天趋势</button>
+            <button class="seg-btn ${state.chartView === 'heatmap' ? 'active' : ''}" data-chart="heatmap">${escapeHtml(t(state.lang, 'viewHeatmap'))}</button>
+            <button class="seg-btn ${state.chartView === 'trend' ? 'active' : ''}" data-chart="trend">${escapeHtml(t(state.lang, 'viewTrend'))}</button>
           </div>
-          ${state.chartView === 'heatmap' ? `<div class="legend"><span>少</span><span class="legend-swatch" style="background:var(--heat-0);"></span><span class="legend-swatch" style="background:var(--heat-1);"></span><span class="legend-swatch" style="background:var(--heat-2);"></span><span class="legend-swatch" style="background:var(--heat-3);"></span><span class="legend-swatch" style="background:var(--heat-4);"></span><span>多</span></div>` : ''}
+          ${state.chartView === 'heatmap' ? `<div class="legend"><span>${escapeHtml(t(state.lang, 'less'))}</span><span class="legend-swatch" style="background:var(--heat-0);"></span><span class="legend-swatch" style="background:var(--heat-1);"></span><span class="legend-swatch" style="background:var(--heat-2);"></span><span class="legend-swatch" style="background:var(--heat-3);"></span><span class="legend-swatch" style="background:var(--heat-4);"></span><span>${escapeHtml(t(state.lang, 'more'))}</span></div>` : ''}
         </div>
       </div>
       ${chartHtml}
       <div class="heatmap-foot">
-        <div>当前连续活跃：<span class="foot-strong">${streakDays} 天</span> &nbsp;·&nbsp; 窗口内活跃日均：<span class="foot-strong">${fmtNum(activeAvg)} / 日</span></div>
-        <div>展示近 26 周（高亮当前时间窗）</div>
+        <div>${t(state.lang, 'streakText', { days: streakDays, avg: fmtNum(activeAvg) })}</div>
+        <div>${escapeHtml(t(state.lang, 'weeksShown'))}</div>
       </div>
     </div>
 
     <div class="cyber-card ${bootCls}" style="animation-delay:0.32s">
       <div class="panel-head">
         <div>
-          <div class="panel-title"><span class="panel-title-bar"></span>时段分布分析（按小时）</div>
-          <div class="panel-desc">洞察星期 × 24 小时高频开发时段（随时间窗与过滤条件联动，悬停查看该时段调用与缓存命中率）</div>
+          <div class="panel-title"><span class="panel-title-bar"></span>${escapeHtml(t(state.lang, 'hourlyTitle'))}</div>
+          <div class="panel-desc">${escapeHtml(t(state.lang, 'hourlyDesc'))}</div>
         </div>
         <div class="heatmap-controls">
           <div class="seg-group">
-            <button class="seg-btn ${state.hourlyView === 'matrix' ? 'active' : ''}" data-hview="matrix">7×24 星期热力矩阵</button>
-            <button class="seg-btn ${state.hourlyView === 'bars' ? 'active-mag' : ''}" data-hview="bars">24 小时柱状分布</button>
+            <button class="seg-btn ${state.hourlyView === 'matrix' ? 'active' : ''}" data-hview="matrix">${escapeHtml(t(state.lang, 'viewMatrix'))}</button>
+            <button class="seg-btn ${state.hourlyView === 'bars' ? 'active-mag' : ''}" data-hview="bars">${escapeHtml(t(state.lang, 'viewBars'))}</button>
           </div>
         </div>
       </div>
       ${hourlyChartHtml}
       <div class="heatmap-foot">
-        <div>高峰时段：<span class="foot-strong">${String(peakHour).padStart(2, '0')}:00–${String(peakHour).padStart(2, '0')}:59（${fmtNum(maxHourTotalVal)}）</span></div>
-        <div>白天(09–18时)占比：<span class="foot-strong">${daytimePct}%</span> &nbsp;·&nbsp; 夜间(22–06时)占比：<span class="foot-strong">${nightPct}%</span></div>
+        <div>${t(state.lang, 'peakHourFoot', { h1: pkHour, h2: pkHour, val: fmtNum(maxHourTotalVal) })}</div>
+        <div>${t(state.lang, 'dayNightFoot', { day: daytimePct, night: nightPct })}</div>
       </div>
     </div>
 
@@ -1783,12 +2154,12 @@ function render() {
       <div class="cyber-card ${bootCls}" style="animation-delay:0.34s">
         <div class="panel-head">
           <div>
-            <div class="panel-title"><span class="panel-title-bar"></span>按模型统计</div>
-            <div class="panel-desc">点击模型或配额池行联动过滤</div>
+            <div class="panel-title"><span class="panel-title-bar"></span>${escapeHtml(t(state.lang, 'modelTitle'))}</div>
+            <div class="panel-desc">${escapeHtml(t(state.lang, 'modelDesc'))}</div>
           </div>
           <div class="seg-group">
-            <button class="seg-btn ${state.modelView === 'model' ? 'active' : ''}" data-mview="model">具体模型</button>
-            <button class="seg-btn ${state.modelView === 'pool' ? 'active-mag' : ''}" data-mview="pool">配额池</button>
+            <button class="seg-btn ${state.modelView === 'model' ? 'active' : ''}" data-mview="model">${escapeHtml(t(state.lang, 'viewModel'))}</button>
+            <button class="seg-btn ${state.modelView === 'pool' ? 'active-mag' : ''}" data-mview="pool">${escapeHtml(t(state.lang, 'viewPool'))}</button>
           </div>
         </div>
         <div class="rank-list">${modelRowsHtml}</div>
@@ -1797,10 +2168,10 @@ function render() {
       <div class="cyber-card ${bootCls}" style="animation-delay:0.38s">
         <div class="panel-head">
           <div>
-            <div class="panel-title"><span class="panel-title-bar"></span>按场景统计 <span class="est-badge">规则推断</span></div>
-            <div class="panel-desc">工具执行 / 纯对话 / 子 Agent / 规划与调度 / 记忆压缩</div>
+            <div class="panel-title"><span class="panel-title-bar"></span>${escapeHtml(t(state.lang, 'scenarioTitle'))} <span class="est-badge">${escapeHtml(t(state.lang, 'scenarioBadge'))}</span></div>
+            <div class="panel-desc">${escapeHtml(t(state.lang, 'scenarioDesc'))}</div>
           </div>
-          <span class="kpi-tag">本地规则推断</span>
+          <span class="kpi-tag">${escapeHtml(t(state.lang, 'scenarioTag'))}</span>
         </div>
         <div class="rank-list">${scenarioRowsHtml}</div>
       </div>
@@ -1809,24 +2180,24 @@ function render() {
     <div class="cyber-card ${bootCls}" style="animation-delay:0.42s">
       <div class="panel-head">
         <div>
-          <div class="panel-title"><span class="panel-title-bar"></span>多维数据透视表</div>
-          <div class="panel-desc">支持单维/双维交叉透视、全列点击排序、实时搜索，且可直接通过顶部「导出报告 → CSV」导出全表</div>
+          <div class="panel-title"><span class="panel-title-bar"></span>${escapeHtml(t(state.lang, 'pivotTitle'))}</div>
+          <div class="panel-desc">${escapeHtml(t(state.lang, 'pivotDesc'))}</div>
         </div>
-        <span class="kpi-tag">MULTI-DIM PIVOT · ${pivotRowsAll.length} 行</span>
+        <span class="kpi-tag">${escapeHtml(t(state.lang, 'pivotRowsTag', { n: pivotRowsAll.length }))}</span>
       </div>
 
       <div class="pivot-toolbar">
         <div class="seg-group">
-          ${(Object.keys(PIVOT_DIM_LABELS) as PivotDimKey[]).map(k =>
-            `<button class="seg-btn ${state.pivotDim === k ? 'active' : ''}" data-pdim="${k}" type="button">${PIVOT_DIM_LABELS[k]}</button>`
+          ${(Object.keys(pLabels) as PivotDimKey[]).map(k =>
+            `<button class="seg-btn ${state.pivotDim === k ? 'active' : ''}" data-pdim="${k}" type="button">${escapeHtml(pLabels[k])}</button>`
           ).join('')}
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <input class="cyber-input search" id="pivot-search" type="text" placeholder="搜索日期 / 模型 / 项目 / 会话..." value="${escapeHtml(state.pivotSearch)}" />
+          <input class="cyber-input search" id="pivot-search" type="text" placeholder="${escapeHtml(t(state.lang, 'pivotSearchPh'))}" value="${escapeHtml(state.pivotSearch)}" />
           <div class="seg-group">
             <button class="seg-btn ${state.pivotLimit === 15 ? 'active-emerald' : ''}" data-plimit="15" type="button">Top 15</button>
             <button class="seg-btn ${state.pivotLimit === 30 ? 'active-emerald' : ''}" data-plimit="30" type="button">Top 30</button>
-            <button class="seg-btn ${state.pivotLimit === 0 ? 'active-emerald' : ''}" data-plimit="0" type="button">全部</button>
+            <button class="seg-btn ${state.pivotLimit === 0 ? 'active-emerald' : ''}" data-plimit="0" type="button">${escapeHtml(t(state.lang, 'allBtn'))}</button>
           </div>
         </div>
       </div>
@@ -1835,23 +2206,23 @@ function render() {
         <table class="pivot-table">
           <thead>
             <tr>
-              ${thCol('label', PIVOT_DIM_LABELS[state.pivotDim])}
-              ${thCol('calls', '调用次数')}
-              ${thCol('uncached', '新入')}
-              ${thCol('cacheRead', '缓读')}
-              ${thCol('output', '输出(思考)')}
-              ${thCol('cacheRate', '缓存命中')}
-              ${thCol('metricVal', METRIC_LABELS[state.metric].short)}
-              ${thCol('costUsd', `API 费用(${state.pricing.currency})`)}
-              ${thCol('savedUsd', '缓存节省')}
-              <th>占比</th>
+              ${thCol('label', pLabels[state.pivotDim])}
+              ${thCol('calls', t(state.lang, 'callsCount'))}
+              ${thCol('uncached', t(state.lang, 'colIn'))}
+              ${thCol('cacheRead', t(state.lang, 'colCache'))}
+              ${thCol('output', t(state.lang, 'colOutThink'))}
+              ${thCol('cacheRate', t(state.lang, 'colHit'))}
+              ${thCol('metricVal', mLabels[state.metric].short)}
+              ${thCol('costUsd', `API(${state.pricing.currency})`)}
+              ${thCol('savedUsd', state.lang === 'en' ? 'Saved' : '缓存节省')}
+              <th>${escapeHtml(t(state.lang, 'pivotShareCol'))}</th>
             </tr>
           </thead>
           <tbody>${pivotBodyHtml}</tbody>
           ${pivotRowsAll.length > 0 ? `
             <tfoot>
               <tr>
-                <td>合计（共 ${pivotRowsAll.length} 项）</td>
+                <td>${escapeHtml(t(state.lang, 'pivotSum', { n: pivotRowsAll.length }))}</td>
                 <td>${fmtExact(pivotSum.calls)}</td>
                 <td>${fmtNum(pivotSum.uncached)}</td>
                 <td>${fmtNum(pivotSum.cacheRead)}</td>
@@ -1884,29 +2255,52 @@ function bindDynamicEvents(
   weekdayNames: string[]
 ) {
   const tooltip = document.getElementById('hud-tooltip');
+  const sMeta = getScenarioMeta(state.lang);
+  const mLabels = getMetricLabels(state.lang);
+  const isEn = state.lang === 'en';
 
   document.getElementById('session-select')?.addEventListener('change', (e) => {
     const val = (e.target as HTMLSelectElement).value;
     if (val) loadSessionTurns(val);
   });
 
+  document.querySelectorAll<HTMLElement>('[data-diag-filter]').forEach(btn => {
+    btn.onclick = () => {
+      state.diagFilter = btn.dataset.diagFilter as DiagFilter;
+      state.focusTurnNum = null;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-jump-turn]').forEach(btn => {
+    btn.onclick = () => {
+      const num = Number(btn.dataset.jumpTurn);
+      if (!Number.isFinite(num)) return;
+      state.diagFilter = 'all';
+      state.focusTurnNum = num;
+      render();
+      const row = document.getElementById(`turn-row-${num}`);
+      row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    };
+  });
+
   document.querySelectorAll<HTMLElement>('[data-turn-idx]').forEach(el => {
     const idx = Number(el.dataset.turnIdx);
     el.onmouseenter = (ev: MouseEvent) => {
       if (!tooltip || !state.sessionTurns?.turns) return;
-      const t = state.sessionTurns.turns[idx];
-      if (!t) return;
-      const toolTxt = t.tools.length > 0 ? t.tools.join(', ') : (SCENARIO_META[t.scenario]?.label || t.scenario);
+      const tItem = state.sessionTurns.turns[idx];
+      if (!tItem) return;
+      const toolTxt = tItem.tools.length > 0 ? tItem.tools.join(', ') : (sMeta[tItem.scenario]?.label || tItem.scenario);
       tooltip.innerHTML = `
-        <div class="tt-date">第 #${t.turn} 轮 · ${escapeHtml(t.day.slice(5))} ${escapeHtml(t.timeLabel)}</div>
+        <div class="tt-date">#${tItem.turn} · ${escapeHtml(tItem.day.slice(5))} ${escapeHtml(tItem.timeLabel)}</div>
         <div class="tt-grid">
-          <span class="tt-k">模型</span><span class="tt-v">${escapeHtml(t.model)}</span>
-          <span class="tt-k">工具/场景</span><span class="tt-v" style="max-width:160px;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(toolTxt)}</span>
-          <span class="tt-k">新入 / 缓读</span><span class="tt-v">${fmtNum(t.uncachedInput)} / ${fmtNum(t.cacheRead)}</span>
-          <span class="tt-k">输出 / 思考</span><span class="tt-v">${fmtNum(t.output)} / ${fmtNum(t.thinking)}</span>
-          <span class="tt-k">缓存命中</span><span class="tt-v" style="color:#00f5a0;">${t.cacheRate.toFixed(1)}%</span>
-          <span class="tt-k">耗时 / 首字</span><span class="tt-v">${(t.durationMs / 1000).toFixed(1)}s / ${t.ttftMs > 0 ? (t.ttftMs / 1000).toFixed(1) + 's' : '--'}</span>
-          <span class="tt-k">参考费用</span><span class="tt-v" style="color:#ffd23f;">${fmtMoney(t.costUsd)}</span>
+          <span class="tt-k">${isEn ? 'Model' : '模型'}</span><span class="tt-v">${escapeHtml(tItem.model)}</span>
+          <span class="tt-k">${isEn ? 'Tools' : '工具/场景'}</span><span class="tt-v" style="max-width:160px;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(toolTxt)}</span>
+          <span class="tt-k">${isEn ? 'In / Cache' : '新入 / 缓读'}</span><span class="tt-v">${fmtNum(tItem.uncachedInput)} / ${fmtNum(tItem.cacheRead)}</span>
+          <span class="tt-k">${isEn ? 'Out / Think' : '输出 / 思考'}</span><span class="tt-v">${fmtNum(tItem.output)} / ${fmtNum(tItem.thinking)}</span>
+          <span class="tt-k">${t(state.lang, 'colHit')}</span><span class="tt-v" style="color:#00f5a0;">${tItem.cacheRate.toFixed(1)}%</span>
+          <span class="tt-k">${t(state.lang, 'colDurTtft')}</span><span class="tt-v">${(tItem.durationMs / 1000).toFixed(1)}s / ${tItem.ttftMs > 0 ? (tItem.ttftMs / 1000).toFixed(1) + 's' : '--'}</span>
+          <span class="tt-k">${t(state.lang, 'estCostLabel')}</span><span class="tt-v" style="color:#ffd23f;">${fmtMoney(tItem.costUsd)}</span>
         </div>
       `;
       tooltip.classList.add('visible');
@@ -1941,11 +2335,11 @@ function bindDynamicEvents(
       tooltip.innerHTML = `
         <div class="tt-date">${weekdayNames[wIdx]} ${String(h).padStart(2, '0')}:00–${String(h).padStart(2, '0')}:59</div>
         <div class="tt-grid">
-          <span class="tt-k">${METRIC_LABELS[state.metric].short}</span><span class="tt-v">${d ? fmtNum(d.metricVal) : '0'}</span>
-          <span class="tt-k">调用次数</span><span class="tt-v">${d ? fmtExact(d.calls) : '0'} 次</span>
-          <span class="tt-k">新入 / 缓读</span><span class="tt-v">${d ? `${fmtNum(d.uncached)} / ${fmtNum(d.cacheRead)}` : '0 / 0'}</span>
-          <span class="tt-k">输出 Tokens</span><span class="tt-v">${d ? fmtNum(d.output) : '0'}</span>
-          <span class="tt-k">缓存命中</span><span class="tt-v">${hit}</span>
+          <span class="tt-k">${mLabels[state.metric].short}</span><span class="tt-v">${d ? fmtNum(d.metricVal) : '0'}</span>
+          <span class="tt-k">${t(state.lang, 'callsCount')}</span><span class="tt-v">${d ? fmtExact(d.calls) : '0'}</span>
+          <span class="tt-k">${isEn ? 'In / Cache' : '新入 / 缓读'}</span><span class="tt-v">${d ? `${fmtNum(d.uncached)} / ${fmtNum(d.cacheRead)}` : '0 / 0'}</span>
+          <span class="tt-k">Output</span><span class="tt-v">${d ? fmtNum(d.output) : '0'}</span>
+          <span class="tt-k">${t(state.lang, 'colHit')}</span><span class="tt-v">${hit}</span>
         </div>
       `;
       tooltip.classList.add('visible');
@@ -1963,13 +2357,13 @@ function bindDynamicEvents(
       const totalIn = d ? d.uncached + d.cacheRead + d.cacheWrite : 0;
       const hit = totalIn > 0 && d ? ((d.cacheRead / totalIn) * 100).toFixed(1) + '%' : '--';
       tooltip.innerHTML = `
-        <div class="tt-date">全周汇总 ${String(h).padStart(2, '0')}:00–${String(h).padStart(2, '0')}:59</div>
+        <div class="tt-date">${isEn ? 'All Days' : '全周汇总'} ${String(h).padStart(2, '0')}:00–${String(h).padStart(2, '0')}:59</div>
         <div class="tt-grid">
-          <span class="tt-k">${METRIC_LABELS[state.metric].short}</span><span class="tt-v">${d ? fmtNum(d.metricVal) : '0'}</span>
-          <span class="tt-k">调用次数</span><span class="tt-v">${d ? fmtExact(d.calls) : '0'} 次</span>
-          <span class="tt-k">新入 / 缓读</span><span class="tt-v">${d ? `${fmtNum(d.uncached)} / ${fmtNum(d.cacheRead)}` : '0 / 0'}</span>
-          <span class="tt-k">输出 Tokens</span><span class="tt-v">${d ? fmtNum(d.output) : '0'}</span>
-          <span class="tt-k">缓存命中</span><span class="tt-v">${hit}</span>
+          <span class="tt-k">${mLabels[state.metric].short}</span><span class="tt-v">${d ? fmtNum(d.metricVal) : '0'}</span>
+          <span class="tt-k">${t(state.lang, 'callsCount')}</span><span class="tt-v">${d ? fmtExact(d.calls) : '0'}</span>
+          <span class="tt-k">${isEn ? 'In / Cache' : '新入 / 缓读'}</span><span class="tt-v">${d ? `${fmtNum(d.uncached)} / ${fmtNum(d.cacheRead)}` : '0 / 0'}</span>
+          <span class="tt-k">Output</span><span class="tt-v">${d ? fmtNum(d.output) : '0'}</span>
+          <span class="tt-k">${t(state.lang, 'colHit')}</span><span class="tt-v">${hit}</span>
         </div>
       `;
       tooltip.classList.add('visible');
@@ -2003,6 +2397,7 @@ function bindDynamicEvents(
   document.getElementById('cfg-save-btn')?.addEventListener('click', async () => {
     const fxVal = Number((document.getElementById('cfg-fx') as HTMLInputElement | null)?.value);
     const subVal = Number((document.getElementById('cfg-sub') as HTMLInputElement | null)?.value);
+    const budgetVal = Number((document.getElementById('cfg-budget') as HTMLInputElement | null)?.value);
     const nextRates: Record<string, ModelRate> = { ...state.pricing.rates };
     document.querySelectorAll<HTMLElement>('[data-rate-model]').forEach(tr => {
       const m = tr.dataset.rateModel!;
@@ -2014,14 +2409,18 @@ function bindDynamicEvents(
         output: Math.max(0, getVal('output'))
       };
     });
+    const curUi = getUiPrefs();
+    const nextBudget = Number.isFinite(budgetVal) && budgetVal >= 0 ? Math.min(100000, budgetVal) : curUi.dailyBudgetUsd;
+    const nextUiPrefs: UiPrefs = { ...curUi, dailyBudgetUsd: nextBudget };
     const nextCfg: PricingConfig = {
       currency: state.pricing.currency,
       usdToCny: fxVal > 0 ? fxVal : state.pricing.usdToCny,
       monthlySubUsd: subVal >= 0 ? subVal : state.pricing.monthlySubUsd,
-      uiPrefs: state.pricing.uiPrefs,
+      uiPrefs: nextUiPrefs,
       rates: nextRates
     };
     state.pricing = nextCfg;
+    state.budgetDismissed = false;
     state.pricingOpen = false;
     render();
     try {
@@ -2031,16 +2430,19 @@ function bindDynamicEvents(
           currency: nextCfg.currency,
           usdToCny: nextCfg.usdToCny,
           monthlySubUsd: nextCfg.monthlySubUsd,
+          uiPrefs: { dailyBudgetUsd: nextBudget },
           rates: nextRates
         }
       });
-      showToast('单价与汇率配置已持久化保存', `1 USD = ${nextCfg.usdToCny} CNY · 月订阅参考 $${nextCfg.monthlySubUsd}`);
+      showToast(
+        t(state.lang, 'toastCfgSaved'),
+        t(state.lang, 'toastCfgDetail', { fx: nextCfg.usdToCny, sub: nextCfg.monthlySubUsd, budget: nextBudget })
+      );
     } catch (err) {
       console.error('Save pricing failed:', err);
     }
   });
 
-  // Pivot table controls
   document.querySelectorAll<HTMLElement>('[data-pdim]').forEach(btn => {
     btn.onclick = () => { state.pivotDim = btn.dataset.pdim as PivotDimKey; render(); };
   });
@@ -2071,12 +2473,12 @@ function bindDynamicEvents(
 
   document.querySelectorAll<HTMLElement>('[data-pfilter-type]').forEach(tr => {
     tr.onclick = () => {
-      const t = tr.dataset.pfilterType;
+      const ft = tr.dataset.pfilterType;
       const v = tr.dataset.pfilterVal!;
-      if (t === 'day') state.selectedDay = state.selectedDay === v ? null : v;
-      if (t === 'model') { state.selectedModel = state.selectedModel === v ? null : v; state.selectedPool = null; }
-      if (t === 'pool') { state.selectedPool = state.selectedPool === v ? null : v; state.selectedModel = null; }
-      if (t === 'scenario') state.selectedScenario = state.selectedScenario === v ? null : v;
+      if (ft === 'day') state.selectedDay = state.selectedDay === v ? null : v;
+      if (ft === 'model') { state.selectedModel = state.selectedModel === v ? null : v; state.selectedPool = null; }
+      if (ft === 'pool') { state.selectedPool = state.selectedPool === v ? null : v; state.selectedModel = null; }
+      if (ft === 'scenario') state.selectedScenario = state.selectedScenario === v ? null : v;
       render();
     };
   });
@@ -2093,12 +2495,12 @@ function bindDynamicEvents(
       tooltip.innerHTML = `
         <div class="tt-date">${escapeHtml(dayStr)}</div>
         <div class="tt-grid">
-          <span class="tt-k">${METRIC_LABELS[state.metric].short}</span><span class="tt-v">${d ? fmtNum(d.metricVal) : '0'}</span>
-          <span class="tt-k">API 参考费用</span><span class="tt-v" style="color:#00f5a0;">${d ? fmtMoney(d.costUsd) : fmtMoney(0)}</span>
-          <span class="tt-k">调用次数</span><span class="tt-v">${d ? fmtExact(d.calls) : '0'} 次</span>
-          <span class="tt-k">新入 / 缓读</span><span class="tt-v">${d ? `${fmtNum(d.uncached)} / ${fmtNum(d.cacheRead)}` : '0 / 0'}</span>
-          <span class="tt-k">缓存命中</span><span class="tt-v">${hit}</span>
-          ${topModel ? `<span class="tt-k">主力模型</span><span class="tt-v">${escapeHtml(topModel)}</span>` : ''}
+          <span class="tt-k">${mLabels[state.metric].short}</span><span class="tt-v">${d ? fmtNum(d.metricVal) : '0'}</span>
+          <span class="tt-k">${t(state.lang, 'estCostLabel')}</span><span class="tt-v" style="color:#00f5a0;">${d ? fmtMoney(d.costUsd) : fmtMoney(0)}</span>
+          <span class="tt-k">${t(state.lang, 'callsCount')}</span><span class="tt-v">${d ? fmtExact(d.calls) : '0'}</span>
+          <span class="tt-k">${isEn ? 'In / Cache' : '新入 / 缓读'}</span><span class="tt-v">${d ? `${fmtNum(d.uncached)} / ${fmtNum(d.cacheRead)}` : '0 / 0'}</span>
+          <span class="tt-k">${t(state.lang, 'colHit')}</span><span class="tt-v">${hit}</span>
+          ${topModel ? `<span class="tt-k">${isEn ? 'Top Model' : '主力模型'}</span><span class="tt-v">${escapeHtml(topModel)}</span>` : ''}
         </div>
       `;
       tooltip.classList.add('visible');
@@ -2156,7 +2558,7 @@ function updateAutoRefreshButton() {
   const autoBtn = document.getElementById('autorefresh-toggle');
   if (!autoBtn) return;
   if (state.autoRefreshSec === 0) {
-    autoBtn.textContent = '⟳ 自动刷新: 关';
+    autoBtn.textContent = t(state.lang, 'autoOff');
     autoBtn.classList.remove('auto-active');
   } else {
     autoBtn.textContent = `⟳ ${state.autoRefreshSec}s (${state.autoRefreshCountdown}s)`;
@@ -2179,14 +2581,69 @@ function startAutoRefreshLoop() {
 }
 
 function syncStaticButtons() {
-  document.querySelectorAll<HTMLElement>('[data-metric]').forEach(btn => btn.classList.toggle('active', btn.dataset.metric === state.metric));
-  document.querySelectorAll<HTMLElement>('[data-range]').forEach(btn => btn.classList.toggle('active', btn.dataset.range === state.range));
+  const mLabels = getMetricLabels(state.lang);
+  const rLabels = getRangeLabels(state.lang);
+
+  document.documentElement.lang = state.lang === 'en' ? 'en' : 'zh-CN';
+  const titleEl = document.getElementById('app-title-neon');
+  if (titleEl) {
+    const titleStr = t(state.lang, 'appTitle');
+    titleEl.textContent = titleStr;
+    titleEl.setAttribute('data-text', titleStr);
+  }
+  const s1 = document.getElementById('neon-sign-1'); if (s1) s1.textContent = t(state.lang, 'neonTelemetry');
+  const s2 = document.getElementById('neon-sign-2'); if (s2) s2.textContent = t(state.lang, 'neonCost');
+  const s3 = document.getElementById('neon-sign-3'); if (s3) s3.textContent = t(state.lang, 'neonPivot');
+
+  const subEl = document.getElementById('subtitle-text'); if (subEl) subEl.innerHTML = t(state.lang, 'subtitlePrefix');
+  const formEl = document.getElementById('formula-badge'); if (formEl) formEl.textContent = t(state.lang, 'formulaBadge');
+
+  const langBtn = document.getElementById('lang-toggle');
+  if (langBtn) langBtn.textContent = state.lang === 'zh' ? 'EN / 中文' : '中文 / EN';
+  const posterBtn = document.getElementById('poster-btn');
+  if (posterBtn) posterBtn.textContent = t(state.lang, 'posterBtn');
+  const expToggle = document.getElementById('export-toggle');
+  if (expToggle) expToggle.textContent = t(state.lang, 'exportBtn');
+
+  const emdT = document.getElementById('exp-md-title'); if (emdT) emdT.textContent = t(state.lang, 'exportMdTitle');
+  const emdD = document.getElementById('exp-md-desc'); if (emdD) emdD.textContent = t(state.lang, 'exportMdDesc');
+  const ecsT = document.getElementById('exp-csv-title'); if (ecsT) ecsT.textContent = t(state.lang, 'exportCsvTitle');
+  const ecsD = document.getElementById('exp-csv-desc'); if (ecsD) ecsD.textContent = t(state.lang, 'exportCsvDesc');
+  const ejsT = document.getElementById('exp-json-title'); if (ejsT) ejsT.textContent = t(state.lang, 'exportJsonTitle');
+  const ejsD = document.getElementById('exp-json-desc'); if (ejsD) ejsD.textContent = t(state.lang, 'exportJsonDesc');
+
+  const refTxt = document.getElementById('refresh-btn-text'); if (refTxt) refTxt.textContent = t(state.lang, 'refreshBtn');
+  const cfLbl = document.getElementById('custom-from-lbl'); if (cfLbl) cfLbl.textContent = t(state.lang, 'customRangeFrom');
+  const ctLbl = document.getElementById('custom-to-lbl'); if (ctLbl) ctLbl.textContent = t(state.lang, 'customRangeTo');
+  const caBtn = document.getElementById('custom-apply-btn'); if (caBtn) caBtn.textContent = t(state.lang, 'customRangeApply');
+  const crBtn = document.getElementById('custom-reset-btn'); if (crBtn) crBtn.textContent = t(state.lang, 'customRangeReset');
+
+  document.querySelectorAll<HTMLElement>('[data-metric]').forEach(btn => {
+    const k = btn.dataset.metric as MetricKey;
+    btn.textContent = mLabels[k].short;
+    btn.classList.toggle('active', k === state.metric);
+  });
+  document.querySelectorAll<HTMLElement>('[data-range]').forEach(btn => {
+    const k = btn.dataset.range as RangeKey;
+    btn.textContent = rLabels[k];
+    btn.classList.toggle('active', k === state.range);
+  });
+
+  const customBar = document.getElementById('custom-range-bar');
+  if (customBar) {
+    customBar.classList.toggle('visible', state.range === 'custom');
+    const sIn = document.getElementById('custom-start') as HTMLInputElement | null;
+    const eIn = document.getElementById('custom-end') as HTMLInputElement | null;
+    if (sIn && !sIn.value && state.customStart) sIn.value = state.customStart;
+    if (eIn && !eIn.value && state.customEnd) eIn.value = state.customEnd;
+  }
+
   document.documentElement.setAttribute('data-cyber-theme', state.cyberTheme);
   document.documentElement.setAttribute('data-motion', state.motionOn ? 'on' : 'off');
   const themeBtn = document.getElementById('theme-toggle');
-  if (themeBtn) themeBtn.textContent = state.cyberTheme === 'dark' ? '◐ 极昼赛博' : '◑ 霓虹暗夜';
+  if (themeBtn) themeBtn.textContent = state.cyberTheme === 'dark' ? t(state.lang, 'themeLight') : t(state.lang, 'themeDark');
   const motionBtn = document.getElementById('motion-toggle');
-  if (motionBtn) motionBtn.textContent = state.motionOn ? '✦ 动效: 开' : '✦ 动效: 关';
+  if (motionBtn) motionBtn.textContent = state.motionOn ? t(state.lang, 'motionOn') : t(state.lang, 'motionOff');
   const curBtn = document.getElementById('currency-toggle');
   if (curBtn) curBtn.textContent = state.pricing.currency === 'CNY' ? '¥ CNY' : '$ USD';
   updateAutoRefreshButton();
@@ -2211,7 +2668,10 @@ async function refreshData(forceRefresh = false, silent = false) {
       })();
       if (stillEditing) return;
       state.data = sc.analytics;
-      if (sc.analytics.pricing) state.pricing = sc.analytics.pricing;
+      if (sc.analytics.pricing) {
+        state.pricing = sc.analytics.pricing;
+        state.lang = getUiPrefs().lang;
+      }
       state.booted = silent;
       syncStaticButtons();
       render();
@@ -2236,10 +2696,18 @@ function applyToolPayload(sc: unknown) {
     state.data = payload.analytics;
     if (payload.analytics.pricing) state.pricing = payload.analytics.pricing;
   }
-  const prefSec = getUiPrefs().autoRefreshSec;
-  state.autoRefreshSec = prefSec;
-  state.autoRefreshCountdown = prefSec;
+  const prefs = getUiPrefs();
+  state.lang = prefs.lang;
+  state.autoRefreshSec = prefs.autoRefreshSec;
+  state.autoRefreshCountdown = prefs.autoRefreshSec;
   state.booted = false;
+
+  if (!state.customStart && state.data?.meta?.today) {
+    const dt = parseDateLocal(state.data.meta.today);
+    dt.setDate(dt.getDate() - 6);
+    state.customStart = formatDateLocal(dt);
+    state.customEnd = state.data.meta.today;
+  }
 
   const convs = state.data?.dims?.conversations || [];
   const exists = convs.some(c => c.id === state.selectedSessionId);
@@ -2259,8 +2727,43 @@ function bindStaticControls() {
     btn.onclick = () => { state.metric = btn.dataset.metric as MetricKey; syncStaticButtons(); render(); };
   });
   document.querySelectorAll<HTMLElement>('[data-range]').forEach(btn => {
-    btn.onclick = () => { state.range = btn.dataset.range as RangeKey; state.selectedDay = null; syncStaticButtons(); render(); };
+    btn.onclick = () => {
+      state.range = btn.dataset.range as RangeKey;
+      state.selectedDay = null;
+      if (state.range === 'custom' && state.data?.meta?.today) {
+        if (!state.customStart) {
+          const dt = parseDateLocal(state.data.meta.today);
+          dt.setDate(dt.getDate() - 6);
+          state.customStart = formatDateLocal(dt);
+        }
+        if (!state.customEnd) state.customEnd = state.data.meta.today;
+      }
+      syncStaticButtons();
+      render();
+    };
   });
+  document.getElementById('custom-apply-btn')?.addEventListener('click', () => {
+    const sVal = (document.getElementById('custom-start') as HTMLInputElement | null)?.value || '';
+    const eVal = (document.getElementById('custom-end') as HTMLInputElement | null)?.value || '';
+    if (sVal && eVal && sVal > eVal) {
+      state.customStart = eVal;
+      state.customEnd = sVal;
+    } else {
+      state.customStart = sVal;
+      state.customEnd = eVal;
+    }
+    state.range = 'custom';
+    state.selectedDay = null;
+    syncStaticButtons();
+    render();
+  });
+  document.getElementById('custom-reset-btn')?.addEventListener('click', () => {
+    state.range = 'all';
+    state.selectedDay = null;
+    syncStaticButtons();
+    render();
+  });
+
   document.getElementById('refresh-btn')?.addEventListener('click', () => {
     if (state.autoRefreshSec > 0) state.autoRefreshCountdown = state.autoRefreshSec;
     refreshData(true, false);
@@ -2278,6 +2781,20 @@ function bindStaticControls() {
       // non-fatal
     }
   });
+  document.getElementById('lang-toggle')?.addEventListener('click', async () => {
+    const nextLang: Lang = state.lang === 'zh' ? 'en' : 'zh';
+    state.lang = nextLang;
+    const curUi = getUiPrefs();
+    state.pricing.uiPrefs = { ...curUi, lang: nextLang };
+    syncStaticButtons();
+    render();
+    try {
+      await app.callServerTool({ name: 'save_pricing_config', arguments: { uiPrefs: { lang: nextLang } } });
+    } catch {
+      // non-fatal
+    }
+  });
+  document.getElementById('poster-btn')?.addEventListener('click', () => openPosterModal());
   document.getElementById('theme-toggle')?.addEventListener('click', () => {
     state.cyberTheme = state.cyberTheme === 'dark' ? 'light' : 'dark';
     syncStaticButtons();

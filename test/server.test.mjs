@@ -61,10 +61,10 @@ before(async () => {
   const initRes = await send('initialize', {
     protocolVersion: '2025-03-26',
     capabilities: {},
-    clientInfo: { name: 'node-test', version: '1.0.1' }
+    clientInfo: { name: 'node-test', version: '1.1.0' }
   });
   assert.equal(initRes.result?.serverInfo?.name, 'cyber-token-analytics');
-  assert.equal(initRes.result?.serverInfo?.version, '1.0.1');
+  assert.equal(initRes.result?.serverInfo?.version, '1.1.0');
   assert.ok(initRes.result?.capabilities?.tools);
   assert.ok(initRes.result?.capabilities?.resources);
   proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
@@ -132,14 +132,14 @@ test('open_token_analytics and refresh_token_analytics return valid analytics st
   assert.ok(refreshRes.result?.structuredContent?.analytics?.meta);
 });
 
-test('save_pricing_config persists configuration inside CYBER_TOKEN_DATA_DIR', async () => {
+test('save_pricing_config persists pricing, lang, and dailyBudgetUsd inside CYBER_TOKEN_DATA_DIR', async () => {
   const res = await send('tools/call', {
     name: 'save_pricing_config',
     arguments: {
       currency: 'USD',
       usdToCny: 7.15,
       monthlySubUsd: 30,
-      uiPrefs: { autoRefreshSec: 30 }
+      uiPrefs: { autoRefreshSec: 30, lang: 'en', dailyBudgetUsd: 12.5 }
     }
   });
   const pricing = res.result?.structuredContent?.pricing;
@@ -147,12 +147,14 @@ test('save_pricing_config persists configuration inside CYBER_TOKEN_DATA_DIR', a
   assert.equal(pricing?.usdToCny, 7.15);
   assert.equal(pricing?.monthlySubUsd, 30);
   assert.equal(pricing?.uiPrefs?.autoRefreshSec, 30);
+  assert.equal(pricing?.uiPrefs?.lang, 'en');
+  assert.equal(pricing?.uiPrefs?.dailyBudgetUsd, 12.5);
 
   const savedFile = path.join(tempDataDir, 'pricing.json');
   assert.ok(fs.existsSync(savedFile));
   const diskJson = JSON.parse(fs.readFileSync(savedFile, 'utf8'));
-  assert.equal(diskJson.currency, 'USD');
-  assert.equal(diskJson.usdToCny, 7.15);
+  assert.equal(diskJson.uiPrefs.lang, 'en');
+  assert.equal(diskJson.uiPrefs.dailyBudgetUsd, 12.5);
 });
 
 test('get_session_turns rejects path traversal and handles missing sessions safely', async () => {
@@ -169,7 +171,7 @@ test('get_session_turns rejects path traversal and handles missing sessions safe
   assert.equal(missingRes.result?.structuredContent?.error, '未找到本地会话数据库');
 });
 
-test('export_token_report writes sanitized file inside reports directory', async () => {
+test('export_token_report writes sanitized markdown and validates PNG binary exports', async () => {
   const sampleMarkdown = '# Test Report\n\nAll checks ok.';
   const res = await send('tools/call', {
     name: 'export_token_report',
@@ -185,4 +187,35 @@ test('export_token_report writes sanitized file inside reports directory', async
   const resolvedOut = path.resolve(exported.filePath);
   assert.ok(resolvedOut.startsWith(reportsRoot + path.sep), 'Export path must stay inside reports directory');
   assert.equal(fs.readFileSync(resolvedOut, 'utf8'), sampleMarkdown);
+
+  // Valid 1x1 PNG data URI
+  const valid1x1Png =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const pngRes = await send('tools/call', {
+    name: 'export_token_report',
+    arguments: {
+      format: 'png',
+      content: valid1x1Png,
+      label: 'poster-test'
+    }
+  });
+  const pngOut = pngRes.result?.structuredContent;
+  assert.ok(pngOut?.filePath?.endsWith('.png'));
+  const pngBytes = fs.readFileSync(pngOut.filePath);
+  assert.deepEqual(
+    [...pngBytes.subarray(0, 8)],
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+    'Written file must start with PNG magic bytes'
+  );
+
+  // Invalid non-PNG payload must be rejected safely
+  const badPngRes = await send('tools/call', {
+    name: 'export_token_report',
+    arguments: {
+      format: 'png',
+      content: 'not-a-valid-png',
+      label: 'bad-poster'
+    }
+  });
+  assert.equal(badPngRes.result?.isError, true);
 });

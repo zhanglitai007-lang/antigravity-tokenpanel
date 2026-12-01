@@ -19,7 +19,7 @@ const APP_URI = 'ui://cyber-token-analytics/dashboard.html';
 
 const server = new McpServer({
   name: 'cyber-token-analytics',
-  version: '1.0.1'
+  version: '1.1.0'
 });
 
 server.registerResource(
@@ -136,7 +136,9 @@ server.registerTool(
       uiPrefs: z.object({
         autoRefreshSec: z.union([z.literal(0), z.literal(30), z.literal(60)]).optional(),
         alertWarnPct: z.number().min(1).max(99).optional(),
-        alertCritPct: z.number().min(1).max(99).optional()
+        alertCritPct: z.number().min(1).max(99).optional(),
+        lang: z.enum(['zh', 'en']).optional(),
+        dailyBudgetUsd: z.number().min(0).max(100000).optional()
       }).optional(),
       quotas: z.object({
         preset: z.enum(['pro', 'ultra', 'custom']).optional(),
@@ -223,9 +225,9 @@ server.registerTool(
   'export_token_report',
   {
     title: '导出 Token 统计报告到本机',
-    description: '仅限看板内部调用：将 Markdown / CSV / JSON 统计报告保存到本机插件数据目录。',
+    description: '仅限看板内部调用：将 Markdown / CSV / JSON / PNG 统计报告保存到本机插件数据目录。',
     inputSchema: {
-      format: z.enum(['md', 'csv', 'json']),
+      format: z.enum(['md', 'csv', 'json', 'png']),
       content: z.string().min(1).max(20_000_000),
       label: z.string().optional()
     },

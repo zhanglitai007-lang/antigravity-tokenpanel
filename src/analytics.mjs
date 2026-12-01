@@ -22,7 +22,9 @@ export const DEFAULT_PRICING_CONFIG = {
   uiPrefs: {
     autoRefreshSec: 0,
     alertWarnPct: 20,
-    alertCritPct: 10
+    alertCritPct: 10,
+    lang: 'zh',
+    dailyBudgetUsd: 0
   },
   quotas: {
     preset: 'pro',
@@ -93,7 +95,12 @@ function sanitizeUiPrefs(raw, fallback = DEFAULT_PRICING_CONFIG.uiPrefs) {
   const critRaw = Number(raw?.alertCritPct);
   const alertCritBase = Number.isFinite(critRaw) ? Math.min(99, Math.max(1, Math.round(critRaw))) : (fallback?.alertCritPct ?? 10);
   const alertCritPct = Math.min(alertWarnPct, alertCritBase);
-  return { autoRefreshSec, alertWarnPct, alertCritPct };
+  const lang = raw?.lang === 'en' ? 'en' : (raw?.lang === 'zh' ? 'zh' : (fallback?.lang === 'en' ? 'en' : 'zh'));
+  const budgetRaw = Number(raw?.dailyBudgetUsd);
+  const dailyBudgetUsd = raw?.dailyBudgetUsd !== undefined && Number.isFinite(budgetRaw)
+    ? Math.min(100000, Math.max(0, Math.round(budgetRaw * 100) / 100))
+    : (Number.isFinite(Number(fallback?.dailyBudgetUsd)) ? Math.max(0, Number(fallback.dailyBudgetUsd)) : 0);
+  return { autoRefreshSec, alertWarnPct, alertCritPct, lang, dailyBudgetUsd };
 }
 
 function sanitizePoolQuota(raw, fallback5h, fallback7d) {
@@ -211,7 +218,6 @@ export function resolveModelRate(modelName, rates) {
 export function exportReportToDisk({ format, content, label = 'token-report' }) {
   const reportsDir = path.join(getPluginDataDir(), 'reports');
   fs.mkdirSync(reportsDir, { recursive: true });
-  const ext = format === 'csv' ? 'csv' : format === 'json' ? 'json' : 'md';
   const now = new Date();
   const stamp = [
     now.getFullYear(),
@@ -223,6 +229,26 @@ export function exportReportToDisk({ format, content, label = 'token-report' }) 
     String(now.getSeconds()).padStart(2, '0')
   ].join('');
   const safeLabel = String(label || 'token-report').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'token-report';
+
+  if (format === 'png') {
+    const raw = String(content || '').trim();
+    const b64 = raw.replace(/^data:image\/png;base64,/i, '');
+    const buf = Buffer.from(b64, 'base64');
+    const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    if (buf.length < 24 || !buf.subarray(0, 8).equals(pngMagic)) {
+      throw new Error('无效的 PNG 图像数据');
+    }
+    const fileName = `${safeLabel}-${stamp}.png`;
+    const filePath = path.join(reportsDir, fileName);
+    fs.writeFileSync(filePath, buf);
+    return {
+      fileName,
+      filePath,
+      bytes: buf.length
+    };
+  }
+
+  const ext = format === 'csv' ? 'csv' : format === 'json' ? 'json' : 'md';
   const fileName = `${safeLabel}-${stamp}.${ext}`;
   const filePath = path.join(reportsDir, fileName);
   const finalContent = ext === 'csv' && !content.startsWith('\uFEFF') ? '\uFEFF' + content : content;

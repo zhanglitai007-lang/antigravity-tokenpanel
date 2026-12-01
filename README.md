@@ -1,5 +1,7 @@
 # Antigravity TokenPanel — 赛博风格 TOKEN 消耗查询看板
 
+**简体中文** | [English](README_EN.md)
+
 > 仓库名称：`antigravity-tokenpanel` · 插件内部 ID：`cyber-token-analytics`
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-00f0ff.svg)](LICENSE)
@@ -24,6 +26,14 @@
 
 ## 核心功能一览
 
+- **中英双语一键切换（`v1.1.0` 新增）**：
+  - 支持顶部 **`EN / 中文`** 实时切换全看板 UI 语言并持久化保存，仓库同步提供完整英文文档 [README_EN.md](README_EN.md)。
+- **缓存断崖 & 异常烧币诊断（`v1.1.0` 新增）**：
+  - 自动扫描单会话逐轮记录，精准揪出 **⚡ 缓存断崖**（上下文命中率骤降引发的高成本重建）、**🔥 高费峰值轮次** 与 **⏱ 慢响应轮次**，并在波形图高亮菱形标记，支持筛选与点击定位。
+- **一键生成「赛博 AI 编程战报」PNG 长图（`v1.1.0` 新增）**：
+  - 右上角 **`📸 战报图`** 一键渲染 `1080×1440`（3:4）赛博风高颜值总结长图（含核心 KPI、缓存节省、Top 3 模型、24 小时节律与场景分布，自动隐藏本地路径与会话标题），支持直接保存本机 PNG、下载或分享到小红书 / X。
+- **自定义日期区间 & 每日预算告警（`v1.1.0` 新增）**：
+  - 时间窗新增 **自定义起止日期**；可在配置抽屉设置 **每日预算告警上限 (USD)**，当日开销达 80% / 100% 时顶部自动亮起赛博预警横幅。
 - **赛博 HUD 视觉与交互**：
   - Antigravity 渐变霓虹徽标与故障风标题，支持 **霓虹暗夜 / 极昼赛博** 双主题实时切换。
   - 30fps 雨夜像素流背景与顶部扫描光束，支持 **✦ 动效: 开 / 关** 一键切换。
@@ -53,7 +63,7 @@
   - 支持 8 种维度切换：`按日期`、`按模型`、`按配额池`、`按场景`、`按项目`、`按会话`、`日期 × 模型`、`模型 × 场景`。
   - 支持 10 列点击排序、实时关键词检索、显示条数切换（Top 15 / Top 30 / 全部）及底部合计行。
 - **多格式报告导出**：
-  - 一键导出 **Markdown (`.md`)** 深度分析报告、**Excel 兼容 UTF-8 BOM CSV (`.csv`)** 明细表或 **JSON (`.json`)** 结构化快照，自动保存至本机插件数据目录并支持一键复制。
+  - 一键导出 **Markdown (`.md`)** 深度分析报告、**Excel 兼容 UTF-8 BOM CSV (`.csv`)** 明细表、**JSON (`.json`)** 结构化快照，以及 **3:4 赛博战报图 (`.png`)**，自动保存至本机插件数据目录并支持一键复制。
 
 ---
 
@@ -130,7 +140,9 @@ antigravity-tokenpanel/
 │   └── ui/
 │       ├── template.html           # 看板 HTML 骨架
 │       ├── styles.css              # 赛博 HUD 样式表（暗夜/极昼双主题）
-│       └── app.ts                  # 前端交互、SVG 图表、透视表与动效逻辑
+│       ├── i18n.ts                 # 中英双语词典与本地化标签
+│       ├── poster.ts               # 3:4 赛博 AI 编程战报 PNG Canvas 渲染器
+│       └── app.ts                  # 前端交互、SVG 图表、异常诊断与透视表逻辑
 ├── scripts/
 │   ├── build.mjs                   # 使用 esbuild 打包零依赖 dist/dashboard.html 与 dist/server.mjs
 │   └── verify.mjs                  # MCP stdio 协议与真实工具端到端自检脚本
@@ -152,9 +164,9 @@ MCP 服务名：`cyber-token-analytics`（在 Antigravity 中按命名空间挂�
 | UI Resource | `ui://cyber-token-analytics/dashboard.html` | App (`text/html;profile=mcp-app`) | 赛博风格全中文交互式看板 |
 | Tool | `open_token_analytics` | Model + App | 打开看板并返回汇总文本与聚合数据；支持 `range`（`today`/`7d`/`30d`/`90d`/`all`）、`metric`（`weighted`/`total`/`net`/`calls`）、`forceRefresh` |
 | Tool | `refresh_token_analytics` | 仅 App (`visibility: ['app']`) | 看板内手动/自动轮询刷新本地 SQLite 统计 |
-| Tool | `save_pricing_config` | 仅 App (`visibility: ['app']`) | 持久化保存币种、汇率、月订阅参考价、自动刷新偏好及各模型单价 |
+| Tool | `save_pricing_config` | 仅 App (`visibility: ['app']`) | 持久化保存币种、汇率、月订阅参考价、日预算、中英偏好、自动刷新及各模型单价 |
 | Tool | `get_session_turns` | 仅 App (`visibility: ['app']`) | 按 `conversationId` 读取单会话逐轮 Token 拆分、TTFT、总耗时与工具列表 |
-| Tool | `export_token_report` | 仅 App (`visibility: ['app']`) | 将 `.md` / `.csv` / `.json` 报告写入本机插件数据目录 |
+| Tool | `export_token_report` | 仅 App (`visibility: ['app']`) | 将 `.md` / `.csv` / `.json` / `.png` 报告写入本机插件数据目录 |
 
 ---
 
